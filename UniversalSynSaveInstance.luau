@@ -2680,6 +2680,9 @@ do
 	local ClassPropertyExceptions = arrayToDict({
 		Whitelist = {},
 		Blacklist = {
+			-- CharacterMesh's numeric asset IDs round-trip in Studio. Serializing their
+			-- Content counterparts too triggers a Content property conflict on import.
+			CharacterMesh = { "BaseTextureContent", "MeshContent", "OverlayTextureContent" },
 			BillboardGui = { "PlayerToHideFrom" },
 			LuaSourceContainer = { "ScriptGuid" },
 			Instance = { "UniqueId", "HistoryId", "SourceAssetId", "SourceContent" },
