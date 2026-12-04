@@ -1,8 +1,8 @@
 -- Shared SaveInstance policy and verified USSI loader for Dex and ExportWorld.
 -- Consumers trust this file on the repository's main branch. USSI bytes are pinned here.
 -- UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
-local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/UniversalSynSaveInstance.luau"
-local LIBRARY_SHA256 = "b3d2342683999cea6caa92f21b2de51b67b9bd33f7121dfaf85c38b472f0d061"
+local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/8cd5aa5faa3eec8f9c4cf5127461ee243e596412/UniversalSynSaveInstance.luau"
+local LIBRARY_SHA256 = "abb21f1ca4c21735215dab546b045b407face1eda9e4322d43d805c727106a33"
 local function log(message) print("[SaveInstance] " .. message) end
 
 -- SHA-256 for verifying the module before compilation or execution.
@@ -70,7 +70,7 @@ local function sha256(message)
     return table.concat(digest)
 end
 
-local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/Dex%20Local"
+local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/7db3bfceb524f5f9da4c231f8c7e17e3dae07412/Dex%20Local"
 local DEX_LOCAL_SHA256 = "f77a750ccb024c35390c39e2ebc23d9df565e1295942827d307d8624d925fbaf"
 
 local function verifiedSource(url, expectedHash, label)
@@ -169,9 +169,353 @@ local function maximizeGraphicsQuality(waitSeconds, registerRestore)
     if waitSeconds > 0 then task.wait(waitSeconds) end
 end
 
+-- Serialized instance-reference fields from the same bundled full API snapshot as USSI.
+local CAPTURE_REFERENCE_FIELDS = {
+    ["AccessoryDescription"] = { "Instance" },
+    ["AdPlacement"] = { "ActivationInstance" },
+    ["AudioDeviceInput"] = { "Player" },
+    ["AudioDeviceOutput"] = { "Player" },
+    ["AudioEmitter"] = { "PositionInstance" },
+    ["AudioListener"] = { "PositionInstance" },
+    ["AudioWindSynthesizer"] = { "PositionInstance" },
+    ["AuroraScriptObject"] = { "BehaviorWeak", "BoundInstanceWeak" },
+    ["Beam"] = { "Attachment0", "Attachment1" },
+    ["BillboardGui"] = { "Adornee", "PlayerToHideFrom" },
+    ["BodyPartDescription"] = { "Instance" },
+    ["Camera"] = { "CameraSubject" },
+    ["ChatInputBarConfiguration"] = { "TargetTextChannel" },
+    ["CompressorSoundEffect"] = { "SideChain" },
+    ["Constraint"] = { "Attachment0", "Attachment1" },
+    ["ControlState"] = { "Owner" },
+    ["ControllerManager"] = { "ActiveController", "ClimbSensor", "GroundSensor", "RootPart" },
+    ["ControllerPartSensor"] = { "SensedPart" },
+    ["CoreGui"] = { "SelectionImageObject" },
+    ["CoreGuiConfiguration"] = { "CapturesViewConfiguration", "PlayerListConfiguration", "SelfViewConfiguration" },
+    ["CustomEventReceiver"] = { "Source" },
+    ["DigitsRigDescription"] = { "Index1", "Index2", "Index3", "Middle1", "Middle2", "Middle3", "Pinky1", "Pinky2", "Pinky3", "Ring1", "Ring2", "Ring3", "Thumb1", "Thumb2", "Thumb3" },
+    ["DragDetector"] = { "ReferenceInstance" },
+    ["FloorWire"] = { "From", "To" },
+    ["FollowRotationBoneBehavior"] = { "Driver" },
+    ["FollowTwistBoneBehavior"] = { "Driver", "EndBone", "StartBone" },
+    ["GuiBase2d"] = { "RootLocalizationTable" },
+    ["GuiButton"] = { "HoverHapticEffect", "PressHapticEffect" },
+    ["GuiObject"] = { "NextSelectionDown", "NextSelectionLeft", "NextSelectionRight", "NextSelectionUp", "SelectionImageObject" },
+    ["GuiService"] = { "SelectedObject" },
+    ["Highlight"] = { "Adornee" },
+    ["Humanoid"] = { "RootPart" },
+    ["HumanoidRigDescription"] = { "Chest", "HeadBase", "LeftAnkle", "LeftClavicle", "LeftElbow", "LeftHip", "LeftKnee", "LeftShoulder", "LeftToeBase", "LeftWrist", "Neck", "RightAnkle", "RightClavicle", "RightElbow", "RightHip", "RightKnee", "RightShoulder", "RightToeBase", "RightWrist", "Root", "Spine", "Waist" },
+    ["IKControl"] = { "ChainRoot", "EndEffector", "Pole", "Target" },
+    ["InputAction"] = { "PreferredBinding" },
+    ["InputActionLabel"] = { "InputAction" },
+    ["InputBinding"] = { "UIButton", "UIModifier" },
+    ["InstanceAdornment"] = { "Adornee" },
+    ["JointInstance"] = { "Part0", "Part1" },
+    ["MakeupDescription"] = { "Instance" },
+    ["Model"] = { "PrimaryPart" },
+    ["Mouse"] = { "Target", "TargetFilter" },
+    ["NoCollisionConstraint"] = { "Part0", "Part1" },
+    ["ObjectValue"] = { "Value" },
+    ["PVAdornment"] = { "Adornee" },
+    ["PartAdornment"] = { "Adornee" },
+    ["PathfindingLink"] = { "Attachment0", "Attachment1" },
+    ["Player"] = { "Character", "ReplicationFocus", "RespawnLocation", "Team" },
+    ["PlayerGui"] = { "SelectionImageObject" },
+    ["ProceduralModel"] = { "Generator" },
+    ["ProximityPrompt"] = { "RootLocalizationTable" },
+    ["RocketPropulsion"] = { "Target" },
+    ["SelectionLasso"] = { "Humanoid" },
+    ["SelectionPartLasso"] = { "Part" },
+    ["Sound"] = { "SoundGroup" },
+    ["SoundService"] = { "ListenerObject" },
+    ["StarterGui"] = { "StudioDefaultStyleSheet", "StudioInsertWidgetLayerCollectorAutoLinkStyleSheet" },
+    ["StarterPlayer"] = { "PlaceAvatarRules" },
+    ["StateMachineTransitionDefinition"] = { "From", "To" },
+    ["StyleDerive"] = { "StyleSheet" },
+    ["StyleLink"] = { "StyleSheet" },
+    ["SurfaceGuiBase"] = { "Adornee" },
+    ["TextChannel"] = { "DirectChatRequester" },
+    ["TextChannelWindow"] = { "Target" },
+    ["TextChatMessage"] = { "BubbleChatMessageProperties", "ChatWindowMessageProperties", "TextChannel", "TextSource" },
+    ["Trail"] = { "Attachment0", "Attachment1" },
+    ["UIDragDetector"] = { "BoundingUI", "ReferenceUIInstance" },
+    ["UIPageLayout"] = { "CurrentPage" },
+    ["VelocityMotor"] = { "Hole" },
+    ["WeldConstraint"] = { "Part0Internal", "Part1Internal" },
+    ["Wire"] = { "SourceInstance", "TargetInstance" },
+    ["Workspace"] = { "CurrentCamera" },
+}
+-- Incremental detached snapshots. Originals are never moved or edited.
+local function collectStreamedWorld(root, players, scan, options, registerCleanup, beforeRequests)
+    assert(type(Instance.fromExisting) == "function", "Region capture requires Instance.fromExisting.")
+    local player = players.LocalPlayer
+    assert(player and type(player.RequestStreamAroundAsync) == "function", "Region requests require a LocalPlayer with RequestStreamAroundAsync.")
+    local function number(name, fallback, minimum, maximum, integer)
+        local value = scan[name]
+        if value == nil then value = fallback end
+        assert(type(value) == "number" and value >= minimum and value <= maximum and (not integer or value % 1 == 0), "Invalid StreamScan." .. name)
+        return value
+    end
+    local radius = number("Radius", 1, 0, 8, true)
+    local spacing = number("Spacing", 512, 32, 8192)
+    local requestTimeout = number("RequestTimeout", 5, .25, 30)
+    local minimumWait = number("MinimumWait", .5, 0, 10)
+    local quietTime = number("QuietTime", 1, .1, 10)
+    local maximumWait = number("MaximumWait", 3, minimumWait, 30)
+    local maxDuration = number("MaxDuration", 90, 1, 1800)
+    local maxInstances = number("MaxInstances", 50000, 1, 1000000, true)
+    local maxRequests = number("MaxRequests", 25, 1, 500, true)
+    local heights = scan.HeightOffsets or { 0 }
+    assert(type(heights) == "table" and #heights > 0 and #heights <= 16, "StreamScan.HeightOffsets must be a nonempty array.")
+    local center = scan.Center
+    if center == nil then
+        local character = player.Character
+        local primary = character and (character.PrimaryPart or character:FindFirstChild("HumanoidRootPart"))
+        if primary then center = primary.Position end
+        if center == nil then
+            local ok, camera = pcall(function() return root.CurrentCamera end)
+            if ok and camera then center = camera.CFrame.Position end
+        end
+    end
+    assert(typeof(center) == "Vector3", "No scan center is available; set StreamScan.Center to a Vector3.")
+    local positions = {}
+    local function add(position)
+        assert(typeof(position) == "Vector3", "StreamScan.Positions entries must be Vector3 values.")
+        for _, n in ipairs({ position.X, position.Y, position.Z }) do
+            assert(n == n and math.abs(n) < 10000000, "Scan coordinates must be finite world positions.")
+        end
+        positions[#positions + 1] = position
+        assert(#positions <= maxRequests, "Scan exceeds StreamScan.MaxRequests; reduce Radius/heights or raise the request budget.")
+    end
+    if scan.Positions ~= nil then
+        assert(type(scan.Positions) == "table" and #scan.Positions > 0, "StreamScan.Positions must be a nonempty array.")
+        for _, position in ipairs(scan.Positions) do add(position) end
+    else
+        for _, height in ipairs(heights) do
+            assert(type(height) == "number" and height == height and math.abs(height) <= 100000, "Invalid scan height offset.")
+            add(center + Vector3.new(0, height, 0))
+            for z = -radius, radius do
+                for column = -radius, radius do
+                    local x = (z + radius) % 2 == 0 and column or -column
+                    if x ~= 0 or z ~= 0 then add(center + Vector3.new(x * spacing, height, z * spacing)) end
+                end
+            end
+        end
+    end
+    local records, order, dirty, connections = {}, {}, {}, {}
+    local referenceKeys = {}
+    local result = { Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
+        Captured = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0 }
+    local excluded, failedClasses = {}, {}
+    local ignore = options.IgnoreList or {}
+    local classIgnore = {}
+    for key, value in pairs(ignore) do
+        if type(key) == "number" then classIgnore[value] = true else classIgnore[key] = value end
+    end
+    local fatal, worker, stopped = nil, nil, false
+    local began, lastArrival = os.clock(), os.clock()
+    local function connect(signal, handler)
+        local connection = signal:Connect(handler)
+        connections[#connections + 1] = connection
+    end
+    local function disconnect()
+        stopped = true
+        for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+        table.clear(connections)
+        if worker then pcall(task.cancel, worker); worker = nil end
+    end
+    registerCleanup(function()
+        disconnect()
+        for _, entry in ipairs(order) do
+            if entry.copy and not entry.live then pcall(function() entry.copy:Destroy() end) end
+        end
+        table.clear(records); table.clear(order); table.clear(dirty)
+        table.clear(result.Overrides); table.clear(result.Aliases); table.clear(result.OriginalByClone)
+    end, "release captured geometry")
+    local function excludedObject(object)
+        if excluded[object] then return true end
+        local rule = classIgnore[object.ClassName]
+        if classIgnore[object] == true or rule == true or type(rule) == "table" and rule[object.Name] then
+            excluded[object] = true; return true
+        end
+        if object:IsA("Camera") then excluded[object] = true; return true end
+        if options.RemovePlayerCharacters ~= false and object:IsA("Model") then
+            local ok, owner = pcall(function() return players:GetPlayerFromCharacter(object) end)
+            if ok and owner then excluded[object] = true; return true end
+        end
+        return false
+    end
+    local function retainReferences(object, entry)
+        local keys = referenceKeys[object.ClassName]
+        if not keys then
+            keys = {}
+            for className, names in pairs(CAPTURE_REFERENCE_FIELDS) do
+                if object:IsA(className) then for _, name in ipairs(names) do keys[#keys + 1] = name end end
+            end
+            referenceKeys[object.ClassName] = keys
+        end
+        entry.references = entry.references or {}
+        for _, name in ipairs(keys) do
+            local ok, value = pcall(function() return object[name] end)
+            if not ok and (name == "Part0Internal" or name == "Part1Internal") then
+                ok, value = pcall(function() return object[name:sub(1, 5)] end)
+            end
+            if not ok and type(gethiddenproperty) == "function" then ok, value = pcall(gethiddenproperty, object, name) end
+            if ok then
+                if value ~= nil then
+                    entry.references[name] = value
+                else
+                    local old = entry.references[name]
+                    local inside, retained = pcall(function() return old and old:IsDescendantOf(root) end)
+                    -- Preserve references to captured objects temporarily removed by streaming.
+                    if not old or not records[old] or inside and retained then entry.references[name] = nil end
+                end
+            end
+        end
+    end
+    local capture
+    capture = function(object, removing, depth)
+        if stopped or fatal or object == root then return end
+        depth = depth or 0
+        if depth > 256 then fatal = "Captured hierarchy exceeds 256 levels."; return end
+        local ok, parent = pcall(function() return object.Parent end)
+        if not ok or parent == nil then return end
+        local inside, isInside = pcall(function() return object:IsDescendantOf(root) end)
+        if not inside or not isInside or excludedObject(object) then return end
+        if parent ~= root then
+            if not records[parent] then capture(parent, removing, depth + 1) end
+            if not records[parent] then excluded[object] = true; return end
+        end
+        local entry = records[object]
+        if not entry then
+            if #order >= maxInstances then fatal = "Region capture reached MaxInstances (" .. maxInstances .. ")."; return end
+            entry = { original = object, parent = parent }
+            records[object] = entry; order[#order + 1] = entry
+            local connected, failure = pcall(function()
+                connect(object.Changed, function(property)
+                    if not stopped and property ~= "Parent" then dirty[object] = true end
+                end)
+            end)
+            if not connected then entry.watchFailure = tostring(failure) end
+            lastArrival = os.clock()
+        end
+        entry.parent = parent
+        if object:IsA("Terrain") then
+            entry.copy = object; entry.live = true
+            return
+        end
+        local copied, copy = pcall(Instance.fromExisting, object)
+        if not copied or not copy then
+            result.CopyFailures += 1
+            if not failedClasses[object.ClassName] then
+                failedClasses[object.ClassName] = true
+                warn("[SaveInstance] Could not capture " .. object.ClassName .. ": " .. tostring(copy))
+            end
+            if object:IsA("BasePart") then fatal = "A BasePart could not be retained; stopping to avoid a misleading geometry export." end
+            return
+        end
+        if entry.copy then entry.copy:Destroy(); result.Refreshed += 1 else result.Captured += 1 end
+        entry.copy = copy
+        retainReferences(object, entry)
+        if options.Decompile and object:IsA("LuaSourceContainer") and type(getscriptbytecode) == "function" then
+            local got, bytes = pcall(getscriptbytecode, object)
+            if got and type(bytes) == "string" and #bytes > 0 then entry.bytecode = bytes end
+        end
+        dirty[object] = nil
+    end
+    local function guardedCapture(object, removing)
+        local ok, failure = pcall(capture, object, removing)
+        if not ok then fatal = "Snapshot failed: " .. tostring(failure) end
+    end
+    local function flush()
+        local pending = dirty; dirty = {}
+        local n = 0
+        for object in pairs(pending) do
+            guardedCapture(object)
+            n += 1
+            if n % 250 == 0 then task.wait() end
+        end
+        assert(not fatal, fatal)
+    end
+    -- Subscribe before the first scan, so arrivals during it are retained too.
+    connect(root.DescendantAdded, function(object) guardedCapture(object) end)
+    connect(root.DescendantRemoving, function(object) guardedCapture(object, true) end)
+    for index, object in ipairs(root:GetDescendants()) do
+        if not records[object] then guardedCapture(object) end
+        if index % 250 == 0 then flush(); task.wait() end
+        assert(not fatal, fatal)
+    end
+    if beforeRequests then beforeRequests() end
+    log("Retained " .. result.Captured .. " initial objects. Requesting " .. #positions .. " positions; the character will not move.")
+    for index, position in ipairs(positions) do
+        if os.clock() - began >= maxDuration then
+            warn("[SaveInstance] Region scan reached its time budget; exporting captured coverage.")
+            break
+        end
+        flush()
+        local before, done, succeeded, failure = result.Captured, false, false, nil
+        log(string.format("Region %d/%d: requesting (%.1f, %.1f, %.1f).", index, #positions, position.X, position.Y, position.Z))
+        local deadline = math.min(began + maxDuration, os.clock() + requestTimeout + .5)
+        worker = task.spawn(function()
+            succeeded, failure = pcall(player.RequestStreamAroundAsync, player, position, requestTimeout)
+            done = true
+        end)
+        while not done and os.clock() < deadline do task.wait(.1); flush() end
+        if not done then pcall(task.cancel, worker) end
+        worker = nil
+        result.Requests += 1
+        if not done or not succeeded then
+            result.RequestFailures += 1
+            warn("[SaveInstance] Region request did not complete successfully: " .. tostring(done and failure or "time budget exceeded"))
+        end
+        local settleStart = os.clock()
+        repeat
+            task.wait(.1); flush()
+        until os.clock() - began >= maxDuration or os.clock() - settleStart >= maximumWait
+            or os.clock() - settleStart >= minimumWait and os.clock() - lastArrival >= quietTime
+        log(string.format("Region %d: retained %d new objects (%d total).", index, result.Captured - before, result.Captured))
+    end
+    flush()
+    disconnect()
+    -- No copies are parented into the live game. USSI reads this detached hierarchy.
+    result.Overrides[root] = { __Children = {} }
+    for _, entry in ipairs(order) do
+        if entry.copy then
+            result.Aliases[entry.original] = entry.copy
+            result.OriginalByClone[entry.copy] = entry
+            result.Overrides[entry.copy] = { __Children = {}, Properties = entry.references }
+        end
+    end
+    for _, entry in ipairs(order) do
+        if entry.copy then
+            local parent = entry.parent == root and root or result.Aliases[entry.parent]
+            local override = parent and result.Overrides[parent]
+            if override then override.__Children[#override.__Children + 1] = entry.copy end
+        end
+    end
+    -- Respect object-specific ignore/decompile rules on their detached copies as well.
+    for original, copy in pairs(result.Aliases) do
+        if ignore[original] ~= nil then ignore[copy] = ignore[original] end
+        for _, value in ipairs(ignore) do if value == original then ignore[copy] = true end end
+    end
+    if type(options.DecompileIgnore) == "table" then
+        local mapped = table.clone(options.DecompileIgnore)
+        for key, value in pairs(options.DecompileIgnore) do
+            if type(key) == "number" and result.Aliases[value] then mapped[result.Aliases[value]] = true
+            elseif result.Aliases[key] then mapped[result.Aliases[key]] = value end
+        end
+        options.DecompileIgnore = mapped
+    end
+    warn("[SaveInstance] Region capture is best effort. Terrain voxels use the final loaded state; they are not accumulated across regions.")
+    log(string.format("Region capture finished: %d objects, %d requests, %d request failures, %d copy failures.", result.Captured, result.Requests, result.RequestFailures, result.CopyFailures))
+    return result
+end
+
 local function exportWithPolicy(input, registerRestore)
     assert(type(input) == "table", "SaveInstance options must be a table.")
     local options = table.clone(input)
+    local streamScan = options.StreamScan
+    options.StreamScan = nil
+    assert(streamScan == nil or streamScan == false or type(streamScan) == "table", "StreamScan must be a table or false.")
     local maximizeQuality = options.MaximizeGraphicsQuality == true
     local qualityWait = options.GraphicsQualityWaitSeconds
     if qualityWait == nil then qualityWait = 8 end
@@ -198,7 +542,19 @@ local function exportWithPolicy(input, registerRestore)
         end
         log("Decompiler: " .. backendName .. ". USSI timeout is " .. tostring(options.DecompileTimeout or 10) .. " seconds per script.")
     end
+    local capture
     local wholePlace = options.Object == nil or options.Object == game
+    if streamScan and not wholePlace then error("Region capture is supported only for whole-place exports.") end
+    if streamScan and options.Decompile then
+        local selected = decompiler
+        decompiler = function(script)
+            local entry = capture and capture.OriginalByClone[script]
+            if entry and entry.bytecode and backendName == "Local" and localBackend then
+                return localBackend.decompileBytecode(entry.bytecode)
+            end
+            return selected(entry and entry.original or script)
+        end
+    end
     if wholePlace then options.Object = nil end
     local defaults = {
         IsModel = not wholePlace, mode = wholePlace and "optimized" or "full",
@@ -297,7 +653,7 @@ local function exportWithPolicy(input, registerRestore)
         end)
         if not ok then callbackFailure = tostring(failure); error(callbackFailure, 0) end
     end
-    if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
+    if not streamScan and maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
     if wholePlace then
         local workspace = game:GetService("Workspace")
         local readable, streaming = pcall(function() return workspace.StreamingEnabled end)
@@ -309,6 +665,19 @@ local function exportWithPolicy(input, registerRestore)
             warn("[SaveInstance] Streaming is enabled: " .. count .. " BaseParts are currently present. This export is a client snapshot; full-map coverage cannot be verified.")
         end
     end
+    if streamScan then
+        local workspace = game:GetService("Workspace")
+        if workspace.StreamingEnabled then
+            capture = collectStreamedWorld(workspace, game:GetService("Players"), streamScan, options, registerRestore, function()
+                if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
+            end)
+            options.InstanceOverrides = capture.Overrides
+            options.ReferenceAliases = capture.Aliases
+        else
+            if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
+            log("Streaming is disabled; region requests are unnecessary. Exporting the loaded world.")
+        end
+    end
     exporter(options)
     assert(not callbackFailure, callbackFailure)
     assert(delivered, "USSI returned without completing the export. Check its console errors.")
@@ -318,14 +687,17 @@ end
 return function(options)
     assert(not busy, "Another SaveInstance export is still running.")
     busy = true
-    local restore = function() end
-    local ok, result = pcall(exportWithPolicy, options, function(cleanup) restore = cleanup end)
-    local restored, restoreFailure = pcall(restore)
-    busy = false
-    if not restored then
-        warn("[SaveInstance] Could not restore graphics quality: " .. tostring(restoreFailure)
-            .. ". Restore your preferred quality in Roblox Settings.")
+    local cleanups = {}
+    local ok, result = pcall(exportWithPolicy, options, function(cleanup, label)
+        cleanups[#cleanups + 1] = { cleanup, label or "restore graphics quality" }
+    end)
+    for index = #cleanups, 1, -1 do
+        local cleaned, failure = pcall(cleanups[index][1])
+        if not cleaned then
+            warn("[SaveInstance] Could not " .. cleanups[index][2] .. ": " .. tostring(failure))
+        end
     end
+    busy = false
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true }
