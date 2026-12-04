@@ -7,6 +7,10 @@
 	Dex++ is a revival of Moon's Dex, made to fulfill Moon's Dex prophecy.
 ]]
 
+-- Optional per-launch backend; no executor globals are overwritten.
+local LaunchOptions = ...
+if type(LaunchOptions) ~= "table" then LaunchOptions = {} end
+
 local selection
 local nodes = {}
 
@@ -13160,11 +13164,12 @@ local function main()
 		DecompileIgnore = {"Chat", "CoreGui", "CorePackages"},
 		NilInstances = false,
 		RemovePlayerCharacters = true,
-		SavePlayers = false,
-		MaxThreads = 3,
+		IsolatePlayers = false,
+		ExcludeRobloxContent = true,
+        ExcludeDefaultPlayerScripts = true,
 		ShowStatus = true,
-		IgnoreDefaultProps = true,
-		IsolateStarterPlayer = true
+		IgnoreDefaultProperties = false,
+		IsolateStarterPlayer = false
 	}
 	
 	local function AddCheckbox(title, default)
@@ -13307,11 +13312,15 @@ local function main()
 			SaveInstanceArgs.DecompileTimeout = tonumber(decompileTimeout.TextBox.Text)
 		end)
 		
-		local decompileThread = AddTextbox("Decompiler Max Threads", "3", 15)
-		decompileThread.TextBox.FocusLost:Connect(function()
-			SaveInstanceArgs.MaxThreads = tonumber(decompileThread.TextBox.Text)
-		end)
-		
+        local excludeRoblox = AddCheckbox("Exclude Roblox core content", SaveInstanceArgs.ExcludeRobloxContent)
+        excludeRoblox.OnInput:Connect(function()
+            SaveInstanceArgs.ExcludeRobloxContent = excludeRoblox.Toggled
+        end)
+        local excludeDefault = AddCheckbox("Exclude default Roblox player scripts", SaveInstanceArgs.ExcludeDefaultPlayerScripts)
+        excludeDefault.OnInput:Connect(function()
+            SaveInstanceArgs.ExcludeDefaultPlayerScripts = excludeDefault.Toggled
+        end)
+        
 		local decompileIgnore = AddTextbox("Decompile Ignore", table.concat(SaveInstanceArgs.DecompileIgnore, ","), 50)
 		decompileIgnore.TextBox.FocusLost:Connect(function()
 			local inputText = decompileIgnore.TextBox.Text
@@ -13338,9 +13347,9 @@ local function main()
 			SaveInstanceArgs.RemovePlayerCharacters = RemovePlayerChar.Toggled
 		end)
 		
-		local SavePlayerObj = AddCheckbox("Save Player Instance", SaveInstanceArgs.SavePlayers)
+		local SavePlayerObj = AddCheckbox("Save Player Instance", SaveInstanceArgs.IsolatePlayers)
 		SavePlayerObj.OnInput:Connect(function()
-			SaveInstanceArgs.SavePlayers = SavePlayerObj.Toggled
+			SaveInstanceArgs.IsolatePlayers = SavePlayerObj.Toggled
 		end)
 		
 		local IsolateStarterPlr = AddCheckbox("Isolate StarterPlayer", SaveInstanceArgs.IsolateStarterPlayer)
@@ -13348,9 +13357,9 @@ local function main()
 			SaveInstanceArgs.IsolateStarterPlayer = IsolateStarterPlr.Toggled
 		end)
 		
-		local IgnoreDefaultProps = AddCheckbox("Ignore Default Properties", SaveInstanceArgs.IgnoreDefaultProps)
+		local IgnoreDefaultProps = AddCheckbox("Ignore Default Properties", SaveInstanceArgs.IgnoreDefaultProperties)
 		IgnoreDefaultProps.OnInput:Connect(function()
-			SaveInstanceArgs.IgnoreDefaultProps = IgnoreDefaultProps.Toggled
+			SaveInstanceArgs.IgnoreDefaultProperties = IgnoreDefaultProps.Toggled
 		end)
 		
 		local ShowStat = AddCheckbox("Show Status", SaveInstanceArgs.ShowStatus)
@@ -13389,15 +13398,18 @@ local function main()
 		Button.Transparency = 1
 		
 		FilenameTextBox.TextBox.Text = fileName
-		Button.MouseButton1Click:Connect(function()
-			local fileName = FilenameTextBox.TextBox.Text:gsub("{TIMESTAMP}", os.date("%d-%m-%Y_%H-%M-%S"))
+        Button.MouseButton1Click:Connect(function()
+            if Saving then return end
+            Saving = true
+            local fileName = FilenameTextBox.TextBox.Text:gsub("{TIMESTAMP}", os.date("%d-%m-%Y_%H-%M-%S"))
 			window:SetTitle("Save Instance - Saving")
-			local s, result = pcall(env.saveinstance, game, fileName, SaveInstanceArgs)
-			if s then
+            local s, result = pcall(env.saveinstance, game, fileName, SaveInstanceArgs)
+            Saving = false
+            if s then
 				window:SetTitle("Save Instance - Saved")
 			else
 				window:SetTitle("Save Instance - Error")
-				task.spawn(error("Failed to save the game: "..result))
+                warn("Failed to save the game: " .. tostring(result))
 			end
 			task.wait(5)
 			window:SetTitle("Save Instance")
@@ -27761,9 +27773,28 @@ Main = (function()
 		env.makefolder = makefolder
 		env.listfiles = listfiles
 		env.loadfile = loadfile
-		env.saveinstance = function()
-			error("Save Instance is unavailable in the offline build. Use Save Script for individual scripts.", 0)
-		end
+        local sharedSaveInstance
+        env.saveinstance = function(object, filePath, input)
+            if not sharedSaveInstance then
+                local function loadSharedSaveInstance()
+                    local url = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/SaveInstanceLoader.luau"
+                    local ok, source = pcall(game.HttpGet, game, url, true)
+                    assert(ok, "Could not download shared SaveInstance loader: " .. tostring(source))
+                    assert(type(source) == "string" and #source > 0, "Shared SaveInstance loader is empty.")
+                    local chunk, failure = loadstring(source, "SaveInstanceLoader")
+                    assert(chunk, "Could not compile SaveInstance loader: " .. tostring(failure))
+                    local export = chunk()
+                    assert(type(export) == "function", "SaveInstance loader did not return a function.")
+                    return export
+                end
+                sharedSaveInstance = loadSharedSaveInstance()
+            end
+            local options = table.clone(input or {})
+            options.Object = object
+            options.FilePath = filePath
+            if options.Decompile then options.DecompileFunction = env.decompile end
+            return sharedSaveInstance(options)
+        end
 		
 
 		env.parsefile = function(name)
@@ -27802,11 +27833,18 @@ Main = (function()
 			return false
 		end
 		
-		env.offlineEngine = EmbeddedModules.OfflineEngine()
-		local offline = Main.LoadModule("LocalDecompiler")
-		env.decompile = offline.decompile
-		env.isdecompile = offline.available
-		env.isdecompilefallback = offline.available
+        local backend
+        if LaunchOptions.Decompiler == "Luacid" then
+            assert(type(LaunchOptions.DecompilerFactory) == "function", "Luacid backend factory is missing.")
+            env.request = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+            backend = LaunchOptions.DecompilerFactory(env, service.HttpService, _G, task, os.clock)
+        else
+            env.offlineEngine = EmbeddedModules.OfflineEngine()
+            backend = Main.LoadModule("LocalDecompiler")
+        end
+        env.decompile = backend.decompile
+        env.isdecompile = backend.available
+        env.isdecompilefallback = backend.available
 		
 
 		if identifyexecutor then
