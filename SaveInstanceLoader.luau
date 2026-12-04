@@ -245,6 +245,172 @@ local CAPTURE_REFERENCE_FIELDS = {
     ["Workspace"] = { "CurrentCamera" },
 }
 -- Incremental detached snapshots. Originals are never moved or edited.
+-- Plan requests inside a bounded search window; empty cells never establish a map edge.
+local function planStreamRequests(root, scan, center, number)
+    local function vector(value, name)
+        assert(typeof(value) == "Vector3", name .. " must be a Vector3.")
+        for _, n in ipairs({ value.X, value.Y, value.Z }) do
+            assert(n == n and math.abs(n) < 10000000, name .. " must contain finite world coordinates.")
+        end
+        return value
+    end
+    vector(center, "StreamScan.Center")
+    local radiusOk, streamRadius = pcall(function() return root.StreamingMinRadius end)
+    if not radiusOk or type(streamRadius) ~= "number" or streamRadius ~= streamRadius or streamRadius <= 0 then streamRadius = 128 end
+    local spacing = number("Spacing", math.clamp(streamRadius, 32, 256), 32, 8192)
+    local heightStep = number("HeightStep", math.min(spacing, 64), 16, 8192)
+    if spacing > streamRadius or heightStep > streamRadius then
+        warn("[SaveInstance] Request spacing exceeds the minimum streaming radius; gaps may remain between cells.")
+    end
+    local route = { Spacing = spacing, HeightStep = heightStep, Visited = 0 }
+    local positions = scan.Positions
+    local mode = scan.Mode or (scan.Bounds and "Bounds" or "Grid")
+    assert(mode == "Explore" or mode == "Bounds" or mode == "Grid", "StreamScan.Mode must be Explore, Bounds or Grid.")
+    if positions ~= nil then
+        assert(type(positions) == "table" and #positions > 0 and #positions <= 500, "StreamScan.Positions must contain 1..500 coordinates.")
+        for _, position in ipairs(positions) do vector(position, "StreamScan.Positions entry") end
+        route.Total = #positions
+        function route:Next()
+            self.Visited += 1
+            return positions[self.Visited]
+        end
+    elseif mode == "Bounds" then
+        assert(type(scan.Bounds) == "table", "Set StreamScan.Bounds = { Min = Vector3, Max = Vector3 }.")
+        local low, high = vector(scan.Bounds.Min, "Bounds.Min"), vector(scan.Bounds.Max, "Bounds.Max")
+        assert(low.X <= high.X and low.Y <= high.Y and low.Z <= high.Z, "Bounds.Min must be below Bounds.Max on each axis.")
+        local nx, ny, nz = math.ceil((high.X-low.X)/spacing)+1, math.ceil((high.Y-low.Y)/heightStep)+1, math.ceil((high.Z-low.Z)/spacing)+1
+        route.Total = nx*ny*nz
+        function route:Next()
+            if self.Visited >= self.Total then return nil end
+            local index = self.Visited
+            local y = math.floor(index/(nx*nz))
+            local row = math.floor(index/nx) % nz
+            local z = y % 2 == 0 and row or nz-1-row
+            local x = (y*nz+row) % 2 == 0 and index % nx or nx-1-index % nx
+            self.Visited += 1
+            return Vector3.new(math.min(low.X+x*spacing,high.X), math.min(low.Y+y*heightStep,high.Y), math.min(low.Z+z*spacing,high.Z))
+        end
+    else
+        local radius = number("Radius", mode == "Explore" and 2 or 1, 0, 8, true)
+        local heights = scan.HeightOffsets
+        if heights == nil then
+            heights = { 0 }
+            if mode == "Explore" then
+                local below, above = number("LayersBelow", 1, 0, 32, true), number("LayersAbove", 16, 0, 32, true)
+                for step = 1, math.max(below, above) do
+                    if step <= above then heights[#heights+1] = step*heightStep end
+                    if step <= below then heights[#heights+1] = -step*heightStep end
+                end
+            end
+        end
+        assert(type(heights) == "table" and #heights > 0 and #heights <= 65, "HeightOffsets must contain 1..65 offsets.")
+        local unique = {}
+        for _, height in ipairs(heights) do
+            assert(type(height) == "number" and height == height and math.abs(height) <= 100000, "Invalid scan height offset.")
+            assert(not unique[height], "HeightOffsets contains a duplicate height."); unique[height] = true
+        end
+        route.Total = (2*radius+1)^2*#heights
+        if mode == "Grid" then
+            positions = {}
+            for layer, height in ipairs(heights) do
+                for row = -radius, radius do
+                    local z = layer % 2 == 1 and row or -row
+                    for column = -radius, radius do
+                        local x = ((layer-1)*(2*radius+1)+row+radius) % 2 == 0 and column or -column
+                        positions[#positions+1] = center + Vector3.new(x*spacing,height,z*spacing)
+                    end
+                end
+            end
+            function route:Next()
+                self.Visited += 1
+                return positions[self.Visited]
+            end
+        else
+            local pending, seen, previous, sequence = {}, {}, nil, 0
+            local function enqueue(x,y,z,gain,seed)
+                if math.abs(x)>radius or math.abs(z)>radius or y<1 or y>#heights then return end
+                local key = x .. ":" .. y .. ":" .. z
+                if seen[key] then return end
+                seen[key] = true; sequence += 1
+                pending[#pending+1] = { x=x, y=y, z=z, gain=gain, seed=seed, order=sequence }
+            end
+            -- Probe every elevation even if the space between floors is empty.
+            for layer=1,#heights do enqueue(0,layer,0,0,true) end
+            function route:Next(gain)
+                if previous then
+                    local p = previous
+                    enqueue(p.x+1,p.y,p.z,gain or 0); enqueue(p.x-1,p.y,p.z,gain or 0)
+                    enqueue(p.x,p.y,p.z+1,gain or 0); enqueue(p.x,p.y,p.z-1,gain or 0)
+                end
+                if #pending == 0 then return nil end
+                local best, score = 1, -math.huge
+                for index, cell in ipairs(pending) do
+                    local candidate
+                    if cell.seed then candidate = 100000-cell.order
+                    elseif self.Visited % 4 == 0 then candidate = -cell.order
+                    else candidate = math.min(cell.gain,100)-.01*cell.order end
+                    if candidate>score then best,score=index,candidate end
+                end
+                local cell = table.remove(pending,best); previous = cell; self.Visited += 1
+                return center+Vector3.new(cell.x*spacing,heights[cell.y],cell.z*spacing)
+            end
+        end
+    end
+    return route
+end
+
+-- Ordinary character movement only. Do not retry corrections or interfere with a new character.
+local function createRegionVisitor(player, enabled, registerCleanup)
+    if not enabled then return nil end
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    assert(root and humanoid and humanoid.Health > 0 and not humanoid.SeatPart and not humanoid.Sit,
+        "Region visits require a living, unseated character.")
+    local pivot, start = character:GetPivot(), root.Position
+    local anchored, linear, angular = root.Anchored, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity
+    local expected, restored
+    local visitor = {}
+    function visitor:Restore()
+        if restored then return end
+        restored = true
+        local failures = {}
+        local function attempt(action)
+            local ok, failure = pcall(action)
+            if not ok then failures[#failures+1] = tostring(failure) end
+        end
+        if root.Parent then
+            if player.Character == character and character.Parent and humanoid.Health > 0 then
+                if not expected or (root.Position-expected).Magnitude <= 16 then
+                    attempt(function() character:PivotTo(pivot) end)
+                else
+                    warn("[SaveInstance] The game moved the character; leaving its position unchanged during cleanup.")
+                end
+            end
+            attempt(function() root.Anchored = anchored end)
+            attempt(function() root.AssemblyLinearVelocity = linear end)
+            attempt(function() root.AssemblyAngularVelocity = angular end)
+        end
+        assert(#failures == 0, table.concat(failures,"; "))
+    end
+    registerCleanup(function() visitor:Restore() end, "restore character position and physics")
+    function visitor:Check()
+        if player.Character ~= character or not root.Parent or not character.Parent or humanoid.Health <= 0 then return false end
+        return not expected or root.Anchored and (root.Position-expected).Magnitude <= 16
+    end
+    function visitor:Visit(position)
+        assert(self:Check(), "Character changed or was moved by the game; stopping visits.")
+        root.Anchored = true
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        character:PivotTo(pivot + (position-start))
+        expected = position
+        assert(self:Check(), "Character visit was rejected; stopping visits.")
+    end
+    warn("[SaveInstance] Region visits temporarily hold and move the character. Game scripts may react to movement; visits stop on death, respawn or displacement.")
+    return visitor
+end
+
 local function collectStreamedWorld(root, players, scan, options, registerCleanup, beforeRequests)
     assert(type(Instance.fromExisting) == "function", "Region capture requires Instance.fromExisting.")
     local player = players.LocalPlayer
@@ -255,8 +421,6 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         assert(type(value) == "number" and value >= minimum and value <= maximum and (not integer or value % 1 == 0), "Invalid StreamScan." .. name)
         return value
     end
-    local radius = number("Radius", 1, 0, 8, true)
-    local spacing = number("Spacing", 512, 32, 8192)
     local requestTimeout = number("RequestTimeout", 5, .25, 30)
     local minimumWait = number("MinimumWait", .5, 0, 10)
     local quietTime = number("QuietTime", 1, .1, 10)
@@ -264,8 +428,6 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     local maxDuration = number("MaxDuration", 90, 1, 1800)
     local maxInstances = number("MaxInstances", 50000, 1, 1000000, true)
     local maxRequests = number("MaxRequests", 25, 1, 500, true)
-    local heights = scan.HeightOffsets or { 0 }
-    assert(type(heights) == "table" and #heights > 0 and #heights <= 16, "StreamScan.HeightOffsets must be a nonempty array.")
     local center = scan.Center
     if center == nil then
         local character = player.Character
@@ -277,34 +439,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         end
     end
     assert(typeof(center) == "Vector3", "No scan center is available; set StreamScan.Center to a Vector3.")
-    local positions = {}
-    local function add(position)
-        assert(typeof(position) == "Vector3", "StreamScan.Positions entries must be Vector3 values.")
-        for _, n in ipairs({ position.X, position.Y, position.Z }) do
-            assert(n == n and math.abs(n) < 10000000, "Scan coordinates must be finite world positions.")
-        end
-        positions[#positions + 1] = position
-        assert(#positions <= maxRequests, "Scan exceeds StreamScan.MaxRequests; reduce Radius/heights or raise the request budget.")
-    end
-    if scan.Positions ~= nil then
-        assert(type(scan.Positions) == "table" and #scan.Positions > 0, "StreamScan.Positions must be a nonempty array.")
-        for _, position in ipairs(scan.Positions) do add(position) end
-    else
-        for _, height in ipairs(heights) do
-            assert(type(height) == "number" and height == height and math.abs(height) <= 100000, "Invalid scan height offset.")
-            add(center + Vector3.new(0, height, 0))
-            for z = -radius, radius do
-                for column = -radius, radius do
-                    local x = (z + radius) % 2 == 0 and column or -column
-                    if x ~= 0 or z ~= 0 then add(center + Vector3.new(x * spacing, height, z * spacing)) end
-                end
-            end
-        end
-    end
+    local route = planStreamRequests(root, scan, center, number)
     local records, order, dirty, connections = {}, {}, {}, {}
-    local referenceKeys = {}
+    local referenceKeys, archived, archivedByOriginal = {}, {}, {}
+    local preserveReused = scan.PreserveReusedParts == true
+    assert(scan.VisitRegions == nil or type(scan.VisitRegions) == "boolean", "VisitRegions must be a boolean.")
     local result = { Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
-        Captured = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0 }
+        Captured = 0, Parts = 0, ArchivedParts = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0 }
     local excluded, failedClasses = {}, {}
     local ignore = options.IgnoreList or {}
     local classIgnore = {}
@@ -328,6 +469,8 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         for _, entry in ipairs(order) do
             if entry.copy and not entry.live then pcall(function() entry.copy:Destroy() end) end
         end
+        for _, entry in ipairs(archived) do pcall(function() entry.copy:Destroy() end) end
+        table.clear(archived); table.clear(archivedByOriginal)
         table.clear(records); table.clear(order); table.clear(dirty)
         table.clear(result.Overrides); table.clear(result.Aliases); table.clear(result.OriginalByClone)
     end, "release captured geometry")
@@ -372,6 +515,35 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             end
         end
     end
+    local function samePlacement(a, b)
+        return (a.Position-b.Position).Magnitude < 0.01 and (a.Size-b.Size).Magnitude < 0.01
+            and a.CFrame.LookVector:Dot(b.CFrame.LookVector) > .99999
+            and a.CFrame.UpVector:Dot(b.CFrame.UpVector) > .99999
+    end
+    local function archivePlacement(object, entry)
+        local groups = archivedByOriginal[object] or {}
+        for _, group in ipairs(groups) do if samePlacement(group.root, entry.copy) then return end end
+        local nodes, aliases, batch = { object }, {}, {}
+        for _, child in ipairs(object:GetDescendants()) do nodes[#nodes+1] = child end
+        for _, node in ipairs(nodes) do
+            local current = records[node]
+            if current and current.copy and not current.live then
+                batch[#batch+1] = { original=node, copy=current.copy, parent=current.parent,
+                    references=table.clone(current.references or {}), bytecode=current.bytecode }
+                aliases[node] = current.copy
+            end
+        end
+        assert(#order+#archived+#batch <= maxInstances, "Pooled geometry capture reached MaxInstances.")
+        local group = { root=entry.copy, original=object }
+        groups[#groups+1] = group; archivedByOriginal[object] = groups
+        for _, saved in ipairs(batch) do
+            saved.group, saved.parentCopy = group, aliases[saved.parent]
+            for name, value in pairs(saved.references) do saved.references[name] = aliases[value] or value end
+            records[saved.original].copy = nil
+            archived[#archived+1] = saved
+        end
+        result.ArchivedParts += 1
+    end
     local capture
     capture = function(object, removing, depth)
         if stopped or fatal or object == root then return end
@@ -387,7 +559,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         end
         local entry = records[object]
         if not entry then
-            if #order >= maxInstances then fatal = "Region capture reached MaxInstances (" .. maxInstances .. ")."; return end
+            if #order+#archived >= maxInstances then fatal = "Region capture reached MaxInstances (" .. maxInstances .. ")."; return end
             entry = { original = object, parent = parent }
             records[object] = entry; order[#order + 1] = entry
             local connected, failure = pcall(function()
@@ -398,6 +570,14 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if not connected then entry.watchFailure = tostring(failure) end
             lastArrival = os.clock()
         end
+        -- A detached anchored part can be reused by a game's pool at another placement.
+        -- Preserve its previous detached subtree before refreshing the active identity.
+        if preserveReused and entry.removed and not removing and entry.copy and object:IsA("BasePart")
+            and object.Anchored and entry.copy.Anchored and not samePlacement(entry.copy, object) then
+            archivePlacement(object, entry)
+        end
+        if entry.removed and not removing then lastArrival = os.clock() end
+        entry.removed = removing == true
         entry.parent = parent
         if object:IsA("Terrain") then
             entry.copy = object; entry.live = true
@@ -413,7 +593,10 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if object:IsA("BasePart") then fatal = "A BasePart could not be retained; stopping to avoid a misleading geometry export." end
             return
         end
-        if entry.copy then entry.copy:Destroy(); result.Refreshed += 1 else result.Captured += 1 end
+        if entry.copy then entry.copy:Destroy(); result.Refreshed += 1 else
+            result.Captured += 1
+            if object:IsA("BasePart") then result.Parts += 1 end
+        end
         entry.copy = copy
         retainReferences(object, entry)
         if options.Decompile and object:IsA("LuaSourceContainer") and type(getscriptbytecode) == "function" then
@@ -445,37 +628,65 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         assert(not fatal, fatal)
     end
     if beforeRequests then beforeRequests() end
-    log("Retained " .. result.Captured .. " initial objects. Requesting " .. #positions .. " positions; the character will not move.")
-    for index, position in ipairs(positions) do
-        if os.clock() - began >= maxDuration then
-            warn("[SaveInstance] Region scan reached its time budget; exporting captured coverage.")
-            break
+    local visitor = createRegionVisitor(player, scan.VisitRegions == true, registerCleanup)
+    local visitStopped = false
+    local function validVisit()
+        if visitor and not visitor:Check() then
+            visitStopped = true
+            warn("[SaveInstance] Character died, respawned or was displaced; ending the coverage scan.")
+            return false
         end
+        return true
+    end
+    log(string.format("Retained %d initial objects. Search window: %s cells, spacing %.0f, height step %.0f; visits %s.",
+        result.Captured, tostring(route.Total), route.Spacing, route.HeightStep, visitor and "enabled" or "disabled"))
+    local gainedParts, reason = 0, "request budget"
+    for index = 1, maxRequests do
+        if os.clock()-began >= maxDuration then reason = "time budget"; break end
+        if not validVisit() then reason = "character changed"; break end
+        local position = route:Next(gainedParts)
+        if not position then reason = "search window visited"; break end
+        assert(typeof(position) == "Vector3" and position.Magnitude < 20000000, "Invalid requested world position.")
         flush()
-        local before, done, succeeded, failure = result.Captured, false, false, nil
-        log(string.format("Region %d/%d: requesting (%.1f, %.1f, %.1f).", index, #positions, position.X, position.Y, position.Z))
-        local deadline = math.min(began + maxDuration, os.clock() + requestTimeout + .5)
+        local before, beforeParts, done, succeeded, failure = result.Captured, result.Parts, false, false, nil
+        log(string.format("Region %d/%s: requesting (%.1f, %.1f, %.1f).", index, tostring(math.min(route.Total,maxRequests)), position.X, position.Y, position.Z))
+        local deadline = math.min(began+maxDuration, os.clock()+requestTimeout+.5)
         worker = task.spawn(function()
             succeeded, failure = pcall(player.RequestStreamAroundAsync, player, position, requestTimeout)
             done = true
         end)
-        while not done and os.clock() < deadline do task.wait(.1); flush() end
+        while not done and os.clock()<deadline and validVisit() do task.wait(.1); flush() end
         if not done then pcall(task.cancel, worker) end
         worker = nil
         result.Requests += 1
+        if visitStopped then reason = "character changed"; break end
         if not done or not succeeded then
             result.RequestFailures += 1
             warn("[SaveInstance] Region request did not complete successfully: " .. tostring(done and failure or "time budget exceeded"))
         end
+        if os.clock()-began >= maxDuration then reason = "time budget"; break end
+        if visitor then
+            local moved, moveFailure = pcall(function() visitor:Visit(position) end)
+            if not moved then
+                warn("[SaveInstance] Ending region visits: " .. tostring(moveFailure))
+                reason = "visit failed"; break
+            end
+        end
         local settleStart = os.clock()
         repeat
             task.wait(.1); flush()
-        until os.clock() - began >= maxDuration or os.clock() - settleStart >= maximumWait
-            or os.clock() - settleStart >= minimumWait and os.clock() - lastArrival >= quietTime
-        log(string.format("Region %d: retained %d new objects (%d total).", index, result.Captured - before, result.Captured))
+        until not validVisit() or os.clock()-began>=maxDuration or os.clock()-settleStart>=maximumWait
+            or os.clock()-settleStart>=minimumWait and os.clock()-lastArrival>=quietTime
+        gainedParts = result.Parts-beforeParts
+        log(string.format("Region %d: retained %d new objects, including %d part placements (%d total).", index, result.Captured-before, gainedParts, result.Captured))
+        if visitStopped then reason = "character changed"; break end
+        if result.Requests == route.Total then reason = "search window visited" end
     end
     flush()
     disconnect()
+    -- Freeze capture before returning home, so pooled objects cannot overwrite it on return.
+    if visitor then visitor:Restore() end
+    log(string.format("Coverage scan stopped: %s; %d/%s cells requested. Unknown bounds, unloaded content and game-specific generation prevent a full-map guarantee.", reason, result.Requests, tostring(route.Total)))
     -- No copies are parented into the live game. USSI reads this detached hierarchy.
     result.Overrides[root] = { __Children = {} }
     for _, entry in ipairs(order) do
@@ -492,6 +703,22 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if override then override.__Children[#override.__Children + 1] = entry.copy end
         end
     end
+    for _, saved in ipairs(archived) do
+        local active = records[saved.group.original]
+        local duplicate = active and active.copy and samePlacement(saved.group.root, active.copy)
+        if not duplicate then
+            result.OriginalByClone[saved.copy] = saved
+            result.Overrides[saved.copy] = { __Children = {}, Properties = saved.references }
+        end
+    end
+    for _, saved in ipairs(archived) do
+        if result.Overrides[saved.copy] then
+            local parent = saved.parentCopy or (saved.parent == root and root or result.Aliases[saved.parent])
+            local override = parent and result.Overrides[parent]
+            if override then override.__Children[#override.__Children+1] = saved.copy end
+        end
+    end
+    log(string.format("Retained %d previous pooled part placements (same-instance returns at unchanged placements are not duplicated).", result.ArchivedParts))
     -- Respect object-specific ignore/decompile rules on their detached copies as well.
     for original, copy in pairs(result.Aliases) do
         if ignore[original] ~= nil then ignore[copy] = ignore[original] end
@@ -502,6 +729,10 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         for key, value in pairs(options.DecompileIgnore) do
             if type(key) == "number" and result.Aliases[value] then mapped[result.Aliases[value]] = true
             elseif result.Aliases[key] then mapped[result.Aliases[key]] = value end
+        end
+        for copy, entry in pairs(result.OriginalByClone) do
+            if options.DecompileIgnore[entry.original] ~= nil then mapped[copy] = options.DecompileIgnore[entry.original] end
+            for _, original in ipairs(options.DecompileIgnore) do if entry.original == original then mapped[copy] = true end end
         end
         options.DecompileIgnore = mapped
     end
@@ -673,7 +904,7 @@ local function exportWithPolicy(input, registerRestore)
     end
     if streamScan then
         local workspace = game:GetService("Workspace")
-        if workspace.StreamingEnabled then
+        if workspace.StreamingEnabled or streamScan.VisitRegions == true then
             capture = collectStreamedWorld(workspace, game:GetService("Players"), streamScan, options, registerRestore, function()
                 if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
             end)
@@ -713,4 +944,4 @@ return function(options)
     busy = false
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true }
