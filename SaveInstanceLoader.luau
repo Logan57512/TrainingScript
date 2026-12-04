@@ -70,47 +70,62 @@ local function sha256(message)
     return table.concat(digest)
 end
 
-local function loadExporter(decompiler)
-    local cachePath = "UniversalSynSaveInstance_" .. LIBRARY_SHA256 .. ".luau"
-    local function compileVerified(source)
-        assert(type(source) == "string" and #source > 0, "USSI source is empty.")
-        assert(sha256(source) == LIBRARY_SHA256,
-            "USSI SHA-256 mismatch. The file differs from the reviewed module.")
-        local chunk, failure = loadstring(source, "UniversalSynSaveInstance")
-        assert(chunk, "Could not compile USSI: " .. tostring(failure))
-        if decompiler then
-            assert(type(setfenv) == "function" and type(getfenv) == "function",
-                "This runtime needs setfenv/getfenv to use the selected Dex decompiler.")
-            setfenv(chunk, setmetatable({ decompile = decompiler }, { __index = getfenv(chunk) }))
-        end
-        return chunk
-    end
+local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/Dex%20Local"
+local DEX_LOCAL_SHA256 = "f77a750ccb024c35390c39e2ebc23d9df565e1295942827d307d8624d925fbaf"
 
+local function verifiedSource(url, expectedHash, label)
+    local cachePath = label .. "_" .. expectedHash .. ".luau"
+    local function verify(source)
+        assert(type(source) == "string" and #source > 0, label .. " source is empty.")
+        assert(sha256(source) == expectedHash, label .. " SHA-256 mismatch; source differs from the reviewed version.")
+        return source
+    end
     if type(readfile) == "function" then
-        local found, cached = pcall(readfile, cachePath)
+        local found, source = pcall(readfile, cachePath)
         if found then
-            local verified, chunk = pcall(compileVerified, cached)
-            if verified then
-                return chunk()
-            end
-            log("Cached USSI failed verification. Trying the configured GitHub URL.")
+            local valid, checked = pcall(verify, source)
+            if valid then return checked end
+            log(label .. " cache failed verification; trying GitHub.")
         end
     end
-
-    assert(LIBRARY_URL ~= "", "Set LIBRARY_URL to your uploaded module's raw GitHub URL.")
-    assert(LIBRARY_URL:match("^https://raw%.githubusercontent%.com/"),
-        "LIBRARY_URL must be an HTTPS raw.githubusercontent.com URL.")
-    local downloaded, source = pcall(game.HttpGet, game, LIBRARY_URL, true)
-    assert(downloaded, "USSI download failed for " .. LIBRARY_URL .. ": " .. tostring(source)
-        .. ". A verified local cache is needed to work without GitHub.")
-    local chunk = compileVerified(source)
+    assert(url:match("^https://raw%.githubusercontent%.com/"), "Expected an HTTPS raw GitHub URL.")
+    log("Downloading " .. label .. "...")
+    local ok, source = pcall(game.HttpGet, game, url, true)
+    assert(ok, label .. " download failed: " .. tostring(source) .. ". No verified local cache is available.")
+    source = verify(source)
     if type(writefile) == "function" then
-        local cached, failure = pcall(writefile, cachePath, source)
-        if not cached then
-            log("Could not cache USSI: " .. tostring(failure))
-        end
+        local cached = pcall(writefile, cachePath, source)
+        if not cached then log("Could not write " .. label .. " cache.") end
+    end
+    return source
+end
+
+local function compile(source, label)
+    local chunk, failure = loadstring(source, label)
+    assert(chunk, "Could not compile " .. label .. ": " .. tostring(failure))
+    return chunk
+end
+
+local function loadExporter(decompiler)
+    local chunk = compile(verifiedSource(LIBRARY_URL, LIBRARY_SHA256, "UniversalSynSaveInstance"), "UniversalSynSaveInstance")
+    if decompiler then
+        assert(type(setfenv) == "function" and type(getfenv) == "function",
+            "This runtime needs setfenv/getfenv to use the selected decompiler.")
+        setfenv(chunk, setmetatable({ decompile = decompiler }, { __index = getfenv(chunk) }))
     end
     return chunk()
+end
+
+local localBackend
+local function getLocalDecompiler()
+    if not localBackend then
+        log("Loading bundled local decompiler (no decompilation API calls)...")
+        local chunk = compile(verifiedSource(DEX_LOCAL_URL, DEX_LOCAL_SHA256, "DexLocalDecompiler"), "DexLocalDecompiler")
+        localBackend = chunk({ DecompilerOnly = true })
+        assert(type(localBackend) == "table" and type(localBackend.decompile) == "function", "Dex did not return a local decompiler.")
+    end
+    assert(localBackend.available(), "Local decompilation requires the executor's getscriptbytecode function.")
+    return localBackend.decompile
 end
 
 
@@ -124,8 +139,33 @@ local function exportWithPolicy(input)
     local decompiler = options.DecompileFunction
     assert(decompiler == nil or type(decompiler) == "function", "DecompileFunction must be a function.")
     options.DecompileFunction = nil
+    local backendName = options.DecompilerBackend or "Executor"
+    options.DecompilerBackend = nil
+    assert(backendName == "Local" or backendName == "Executor", "DecompilerBackend must be Local or Executor.")
+    if options.Decompile then
+        if decompiler then
+            backendName = "Dex selected backend"
+        elseif backendName == "Local" then
+            decompiler = getLocalDecompiler()
+        else
+            assert(type(decompile) == "function", "Executor decompiler is unavailable; select DecompilerBackend = Local.")
+            decompiler = decompile
+        end
+        log("Decompiler: " .. backendName .. ". USSI timeout is " .. tostring(options.DecompileTimeout or 10) .. " seconds per script.")
+    end
     local wholePlace = options.Object == nil or options.Object == game
-    if wholePlace then options.Object = nil end
+    if wholePlace then
+        options.Object = nil
+        local workspace = game:GetService("Workspace")
+        local readable, streaming = pcall(function() return workspace.StreamingEnabled end)
+        if readable and streaming then
+            local count = 0
+            for _, instance in ipairs(workspace:GetDescendants()) do
+                if instance:IsA("BasePart") then count += 1 end
+            end
+            warn("[SaveInstance] Streaming is enabled: " .. count .. " BaseParts are currently present. This export is a client snapshot; full-map coverage cannot be verified.")
+        end
+    end
     local defaults = {
         IsModel = not wholePlace, mode = wholePlace and "optimized" or "full",
         Binary = false, Decompile = false, RecoverScriptsFromAssets = false,
@@ -236,4 +276,4 @@ return function(options)
     busy = false
     if not ok then error(result, 0) end
     return result
-end
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true }

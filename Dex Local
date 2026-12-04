@@ -14162,7 +14162,7 @@ SOFTWARE.
 
 -- Luau bytecode decompiler. Runtime syntax: Lua 5.1; output syntax: Luau.
 -- MIT License. No native modules, bit library, string.unpack or input execution.
-local D = { version = "0.1.7" }
+local D = { version = "0.1.7+import-aux" }
 local floor, concat, insert = math.floor, table.concat, table.insert
 local function fail(message)
     -- Bytecode error chunks and file names are untrusted diagnostic text.
@@ -14503,8 +14503,13 @@ local function validateInstruction(p, i)
     elseif op == "GETGLOBAL" or op == "SETGLOBAL" then reg(a); constant(i.aux, 3)
     elseif op == "GETUPVAL" or op == "SETUPVAL" then reg(a); check(b < p.nups, "upvalue out of range")
     elseif op == "GETIMPORT" then
-        reg(a); local k = constant(i.d, 4)
-        check(k.value == i.aux, "GETIMPORT path does not match its constant")
+        -- D names the VM's cached value. AUX holds the authoritative import path.
+        -- Executor dumps may reconstruct a different cached constant after execution.
+        reg(a); constant(i.d)
+        local n = floor(i.aux / 1073741824)
+        check(n >= 1 and n <= 3, "invalid GETIMPORT path length at pc " .. i.pc)
+        local indices = { floor(i.aux / 1048576) % 1024, floor(i.aux / 1024) % 1024, i.aux % 1024 }
+        for j = 1, n do constant(indices[j], 3) end
     elseif op == "CLOSEUPVALS" then range(a, 0)
     elseif op == "CALL" or op == "CALLFB" then
         reg(a); if b > 0 then range(a, b) end; if c > 1 then range(a, c - 1) end
@@ -14670,6 +14675,17 @@ local function unite(a, b)
     b.parent = a; a.captured = a.captured or b.captured; a.parameter = a.parameter or b.parameter
     return a
 end
+local function importExpression(p, id, options)
+    local n = floor(id / 1073741824); local e
+    check(n >= 1 and n <= 3, "invalid import path")
+    local indices = { floor(id / 1048576) % 1024, floor(id / 1024) % 1024, id % 1024 }
+    for j = 1, n do
+        local key = p.constants[indices[j]]; check(key and key.tag == 3, "invalid import key")
+        if j == 1 then e = { tag = "global", name = key.value }
+        else e = { tag = "index", base = e, key = literal(quote(key.value, options)), field = key.value } end
+    end
+    return e
+end
 local function ir(chunk, p, options)
     -- Reserve conservative costs for quadratic data-flow/lexical passes before
     -- allocating graphs. Actual expression traversal is charged separately.
@@ -14689,16 +14705,7 @@ local function ir(chunk, p, options)
         local c = p.constants[k]; check(c, "constant index " .. tostring(k) .. " is out of range in prototype " .. p.id)
         if c.tag == 0 then return literal("nil") elseif c.tag == 1 then return literal(tostring(c.value))
         elseif c.tag == 2 then return literal(number(c.value)) elseif c.tag == 3 then local e = literal(quote(c.value, options)); e.string = c.value; return e
-        elseif c.tag == 4 then
-            local n, id = floor(c.value / 1073741824), c.value; local e
-            check(n >= 1 and n <= 3, "invalid import path")
-            local indices = { floor(id / 1048576) % 1024, floor(id / 1024) % 1024, id % 1024 }
-            for j = 1, n do
-                local key = p.constants[indices[j]]; check(key and key.tag == 3, "invalid import key")
-                if j == 1 then e = { tag = "global", name = key.value }
-                else e = { tag = "index", base = e, key = literal(quote(key.value, options)), field = key.value } end
-            end
-            return e
+        elseif c.tag == 4 then return importExpression(p, c.value, options)
         elseif c.tag == 5 or c.tag == 8 then
             local entries = {}
             for _, pair in ipairs(c.entries) do entries[#entries + 1] = { key = constant(pair.key, depth), value = pair.value >= 0 and constant(pair.value, depth) or literal("0") } end
@@ -14751,7 +14758,7 @@ local function ir(chunk, p, options)
                     local k = p.constants[i.aux]; check(k and k.tag == 3, "invalid global key")
                     local e = { tag = "global", name = k.value }
                     if op == "GETGLOBAL" then assign(a, e, i) else stmt({ kind = "store", lhs = e, expr = read(a) }, i) end
-                elseif op == "GETIMPORT" then assign(a, constant(i.d), i)
+                elseif op == "GETIMPORT" then assign(a, importExpression(p, i.aux, options), i)
                 elseif op == "GETUPVAL" or op == "SETUPVAL" then
                     check(bb < p.nups, "upvalue out of range"); local e = { tag = "upvalue", index = bb + 1 }
                     if op == "GETUPVAL" then assign(a, e, i) else stmt({ kind = "store", lhs = e, expr = read(a) }, i) end
@@ -15771,6 +15778,9 @@ function D.decompile(data, options)
                 if k and k.tag == 3 then
                     if identifier(k.value) then reserveGlobal(k.value) else reserveGlobal("getfenv") end
                 end
+            elseif i.op == "GETIMPORT" then
+                local k = p.constants[floor(i.aux / 1048576) % 1024]
+                if identifier(k.value) then reserveGlobal(k.value) else reserveGlobal("getfenv") end
             elseif i.op == "SETLIST" then reserveGlobal("select")
             end
         end
@@ -27362,6 +27372,14 @@ end,
 </roblox>
 ]=] end,
 }
+if LaunchOptions.DecompilerOnly then
+    local backend = EmbeddedModules.LocalDecompiler().new({
+        offlineEngine = EmbeddedModules.OfflineEngine(),
+        getscriptbytecode = getscriptbytecode,
+    }, _G, task, os.clock)
+    return backend
+end
+
 local isFsSupported = readfile and writefile and isfile and isfolder and listfiles and delfile and delfolder
 
 -- Main vars
