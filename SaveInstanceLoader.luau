@@ -1,8 +1,8 @@
 -- Shared SaveInstance policy and verified USSI loader for Dex and ExportWorld.
 -- Consumers trust this file on the repository's main branch. USSI bytes are pinned here.
 -- UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
-local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/8cd5aa5faa3eec8f9c4cf5127461ee243e596412/UniversalSynSaveInstance.luau"
-local LIBRARY_SHA256 = "abb21f1ca4c21735215dab546b045b407face1eda9e4322d43d805c727106a33"
+local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/6969e57ce44358c4d7c8d66d90660c0d4c2df9eb/UniversalSynSaveInstance.luau"
+local LIBRARY_SHA256 = "0b6f49dfb7101aed8bc91fd5884151d85c172f6e09c8df0dba621e89f1fd2f30"
 local function log(message) print("[SaveInstance] " .. message) end
 
 -- SHA-256 for verifying the module before compilation or execution.
@@ -70,8 +70,8 @@ local function sha256(message)
     return table.concat(digest)
 end
 
-local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/7db3bfceb524f5f9da4c231f8c7e17e3dae07412/Dex%20Local"
-local DEX_LOCAL_SHA256 = "f77a750ccb024c35390c39e2ebc23d9df565e1295942827d307d8624d925fbaf"
+local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/6969e57ce44358c4d7c8d66d90660c0d4c2df9eb/Dex%20Local"
+local DEX_LOCAL_SHA256 = "6702e4da26cc2303eeaa3f4dfb6ef7119d607dd3e2457f907baae7adb41ce53b"
 
 local function verifiedSource(url, expectedHash, label)
     local cachePath = label .. "_" .. expectedHash .. ".luau"
@@ -545,14 +545,20 @@ local function exportWithPolicy(input, registerRestore)
     local capture
     local wholePlace = options.Object == nil or options.Object == game
     if streamScan and not wholePlace then error("Region capture is supported only for whole-place exports.") end
-    if streamScan and options.Decompile then
+    local attemptedScripts, failedScripts = {}, {}
+    if decompiler then
         local selected = decompiler
         decompiler = function(script)
             local entry = capture and capture.OriginalByClone[script]
+            local source, info
             if entry and entry.bytecode and backendName == "Local" and localBackend then
-                return localBackend.decompileBytecode(entry.bytecode)
+                source, info = localBackend.decompileBytecode(entry.bytecode)
+            else
+                source, info = selected(entry and entry.original or script)
             end
-            return selected(entry and entry.original or script)
+            attemptedScripts[script] = true
+            failedScripts[script] = type(source) == "string" and source:find("-- Offline decompiler:", 1, true) == 1 or nil
+            return source, info
         end
     end
     if wholePlace then options.Object = nil end
@@ -679,6 +685,13 @@ local function exportWithPolicy(input, registerRestore)
         end
     end
     exporter(options)
+    if decompiler then
+        local attempted, failed = 0, 0
+        for _ in pairs(attemptedScripts) do attempted += 1 end
+        for _ in pairs(failedScripts) do failed += 1 end
+        log(string.format("Decompiled %d scripts; %d reported offline-decompiler failures.", attempted, failed))
+        if failed > 0 then warn("[SaveInstance] Some script sources contain failure comments; the export is not a complete source recovery.") end
+    end
     assert(not callbackFailure, callbackFailure)
     assert(delivered, "USSI returned without completing the export. Check its console errors.")
     return filePath
