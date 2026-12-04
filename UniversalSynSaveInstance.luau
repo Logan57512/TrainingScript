@@ -4587,6 +4587,8 @@ end
 --- @field IsolateStarterPlayer boolean -- Put [StarterPlayer]'s children under a top-level `"StarterPlayer"` Folder. The original service stays, but it is empty. ___Default:___ false
 --- @field SavePlayerCharacters boolean -- Save player characters instead of skipping them. This also saves objects with `Archivable = false`, so `IgnoreNotArchivable` is forced on. ___Default:___ false
 --- @field NilInstances boolean -- Include objects that have no parent (they are not under `game`). This needs the executor function `getnilinstances`. When that function exists, it also turns on `SaveNotCreatable`. ___Default:___ false
+--- @field InstanceOverrides table | false -- Optional detached per-instance hierarchy/property snapshots. Default false.
+--- @field ReferenceAliases table | false -- Map original instances to snapshots for serialized references. Default false.
 --- @field ExtraInstances {Instance} -- A list of [Instance]s to add to the normal save. If `mode` is not a valid value, only these Instances (and `Object`, if set) are saved. Passing a list of Instances as an argument fills this list. ___Default:___ {}
 --- @field IgnoreList {Instance | string} | {[Instance | string]: boolean | {[string]: boolean}} -- Objects to skip. Use an [Instance] or a class name as a key to skip that object and its children. `ClassName = false` keeps the object but skips its children. `ClassName = {Name1, Name2}` skips objects with those names. You can also pass a list of Instances or class names. ___Default:___ {CoreGui, CorePackages, Packages = false}
 --- @field MaxDepth number -- Objects nested deeper than this are moved up under their ancestor at depth `MaxDepth`, so nothing is dropped, only the nesting is lost. This stops very deep hierarchies from overflowing the stack when Roblox Studio opens the file (binary saves opened at 1740 levels deep; XML saves crashed at 1750). Use `math.huge` to disable. ___Default:___ 1000
@@ -4760,6 +4762,8 @@ local function synsaveinstance(...)
 		MaxDepth = 1000,
 
 		ExtraInstances = {},
+		InstanceOverrides = false,
+		ReferenceAliases = false,
 		NilInstances = false,
 		NilInstancesFixes = {},
 
@@ -5089,7 +5093,15 @@ local function synsaveinstance(...)
 		return error(text, 2)
 	end
 
+	-- Optional detached snapshots supplied by the shared region collector.
 	local InstancesOverrides = {}
+	if type(OPTIONS.InstanceOverrides) == "table" then
+		for instance, override in pairs(OPTIONS.InstanceOverrides) do
+			local copy = table.clone(override)
+			if copy.Properties then copy.Properties = table.clone(copy.Properties) end
+			InstancesOverrides[instance] = copy
+		end
+	end
 	local ClassSerializableCache = {}
 	local ReflectionUsable
 	local HasAutoRemaps
@@ -6421,6 +6433,12 @@ local function synsaveinstance(...)
 			end
 		end
 		ctx.roots = roots_kept
+		-- Resolve original-instance references to their captured counterparts in both emitters.
+		if type(OPTIONS.ReferenceAliases) == "table" then
+			for original, snapshot in pairs(OPTIONS.ReferenceAliases) do
+				if refs[snapshot] ~= nil then refs[original] = refs[snapshot] end
+			end
+		end
 
 		return ctx
 	end
