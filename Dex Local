@@ -14162,7 +14162,7 @@ SOFTWARE.
 
 -- Luau bytecode decompiler. Runtime syntax: Lua 5.1; output syntax: Luau.
 -- MIT License. No native modules, bit library, string.unpack or input execution.
-local D = { version = "0.1.7+import-aux" }
+local D = { version = "0.1.8+comparison-aux" }
 local floor, concat, insert = math.floor, table.concat, table.insert
 local function fail(message)
     -- Bytecode error chunks and file names are untrusted diagnostic text.
@@ -14525,7 +14525,9 @@ local function validateInstruction(p, i)
     elseif op == "FORGLOOP" then local n = i.aux % 256; check(n > 0, "empty FORGLOOP result range"); range(a, 3 + n)
     elseif op == "JUMPIF" or op == "JUMPIFNOT" then reg(a)
     elseif op == "JUMPXEQKNIL" or op == "JUMPXEQKB" then
-        reg(a); check(i.aux % 2147483648 <= (op == "JUMPXEQKB" and 1 or 0), "invalid comparison flags")
+        -- The VM uses only NOT (bit 31), and KB (bit 0) for booleans.
+        -- Executor dumps may leave unrelated bits set; they have no semantics.
+        reg(a)
     elseif op == "JUMPXEQKN" or op == "JUMPXEQKS" then reg(a); constant(i.aux % 16777216, op == "JUMPXEQKN" and 2 or 3)
     elseif conditional[op] and op ~= "CMPPROTO" then reg(a); reg(i.aux)
     elseif op == "FASTCALL1" or op == "FASTCALL2" or op == "FASTCALL2K" or op == "FASTCALL3" then
