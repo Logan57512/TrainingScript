@@ -1,4 +1,4 @@
--- Shared SaveInstance policy and verified USSI loader for Dex and ExportModels.
+-- Shared SaveInstance policy and verified USSI loader for Dex and ExportWorld.
 -- Consumers trust this file on the repository's main branch. USSI bytes are pinned here.
 -- UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
 local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/UniversalSynSaveInstance.luau"
@@ -133,9 +133,54 @@ local exporters = setmetatable({}, { __mode = "k" })
 local defaultExporter
 local busy = false
 
-local function exportWithPolicy(input)
+-- Change only the user's public saved quality preference; restore it on every caught exit.
+local function maximizeGraphicsQuality(waitSeconds, registerRestore)
+    local readable, preferences, previous = pcall(function()
+        local settings = UserSettings():GetService("UserGameSettings")
+        return settings, settings.SavedQualityLevel
+    end)
+    if not readable or previous == nil then
+        warn("[SaveInstance] Graphics quality is unavailable; exporting with the current setting.")
+        return
+    end
+    local maximum = Enum.SavedQualitySetting.QualityLevel10
+    if previous == maximum then
+        log("Graphics quality is already at level 10.")
+        return
+    end
+    -- Register cleanup before writing: a runtime might change the value and then raise an error.
+    registerRestore(function()
+        if preferences.SavedQualityLevel ~= previous then
+            preferences.SavedQualityLevel = previous
+        end
+        assert(preferences.SavedQualityLevel == previous, "Graphics quality did not return to its previous setting.")
+        log("Restored previous graphics quality: " .. tostring(previous) .. ".")
+    end)
+    local changed, failure = pcall(function()
+        preferences.SavedQualityLevel = maximum
+        assert(preferences.SavedQualityLevel == maximum, "Graphics quality did not accept level 10.")
+    end)
+    if not changed then
+        warn("[SaveInstance] Could not set maximum graphics quality: " .. tostring(failure)
+            .. ". Continuing with the available quality setting.")
+        return
+    end
+    log("Temporarily set graphics quality to level 10; waiting " .. waitSeconds .. " seconds for streaming.")
+    if waitSeconds > 0 then task.wait(waitSeconds) end
+end
+
+local function exportWithPolicy(input, registerRestore)
     assert(type(input) == "table", "SaveInstance options must be a table.")
     local options = table.clone(input)
+    local maximizeQuality = options.MaximizeGraphicsQuality == true
+    local qualityWait = options.GraphicsQualityWaitSeconds
+    if qualityWait == nil then qualityWait = 8 end
+    if maximizeQuality then
+        assert(type(qualityWait) == "number" and qualityWait >= 0 and qualityWait <= 60,
+            "GraphicsQualityWaitSeconds must be a number from 0 to 60.")
+    end
+    options.MaximizeGraphicsQuality = nil
+    options.GraphicsQualityWaitSeconds = nil
     local decompiler = options.DecompileFunction
     assert(decompiler == nil or type(decompiler) == "function", "DecompileFunction must be a function.")
     options.DecompileFunction = nil
@@ -154,18 +199,7 @@ local function exportWithPolicy(input)
         log("Decompiler: " .. backendName .. ". USSI timeout is " .. tostring(options.DecompileTimeout or 10) .. " seconds per script.")
     end
     local wholePlace = options.Object == nil or options.Object == game
-    if wholePlace then
-        options.Object = nil
-        local workspace = game:GetService("Workspace")
-        local readable, streaming = pcall(function() return workspace.StreamingEnabled end)
-        if readable and streaming then
-            local count = 0
-            for _, instance in ipairs(workspace:GetDescendants()) do
-                if instance:IsA("BasePart") then count += 1 end
-            end
-            warn("[SaveInstance] Streaming is enabled: " .. count .. " BaseParts are currently present. This export is a client snapshot; full-map coverage cannot be verified.")
-        end
-    end
+    if wholePlace then options.Object = nil end
     local defaults = {
         IsModel = not wholePlace, mode = wholePlace and "optimized" or "full",
         Binary = false, Decompile = false, RecoverScriptsFromAssets = false,
@@ -263,6 +297,18 @@ local function exportWithPolicy(input)
         end)
         if not ok then callbackFailure = tostring(failure); error(callbackFailure, 0) end
     end
+    if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
+    if wholePlace then
+        local workspace = game:GetService("Workspace")
+        local readable, streaming = pcall(function() return workspace.StreamingEnabled end)
+        if readable and streaming then
+            local count = 0
+            for _, instance in ipairs(workspace:GetDescendants()) do
+                if instance:IsA("BasePart") then count += 1 end
+            end
+            warn("[SaveInstance] Streaming is enabled: " .. count .. " BaseParts are currently present. This export is a client snapshot; full-map coverage cannot be verified.")
+        end
+    end
     exporter(options)
     assert(not callbackFailure, callbackFailure)
     assert(delivered, "USSI returned without completing the export. Check its console errors.")
@@ -272,8 +318,14 @@ end
 return function(options)
     assert(not busy, "Another SaveInstance export is still running.")
     busy = true
-    local ok, result = pcall(exportWithPolicy, options)
+    local restore = function() end
+    local ok, result = pcall(exportWithPolicy, options, function(cleanup) restore = cleanup end)
+    local restored, restoreFailure = pcall(restore)
     busy = false
+    if not restored then
+        warn("[SaveInstance] Could not restore graphics quality: " .. tostring(restoreFailure)
+            .. ". Restore your preferred quality in Roblox Settings.")
+    end
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true }
