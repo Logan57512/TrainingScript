@@ -70,7 +70,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport and capabilities.NativeOption1,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -89,9 +89,9 @@ end
 
 local function chooseQuality()
     local player=game:GetService('Players').LocalPlayer
-    assert(player,'Quality selection requires a LocalPlayer.')
+    assert(player,'Export selection requires a LocalPlayer.')
     local parent=player:WaitForChild('PlayerGui')
-    assert(not parent:FindFirstChild('_WorldExportQuality'),'An export quality chooser is already open.')
+    assert(not parent:FindFirstChild('_WorldExportQuality'),'An export option chooser is already open.')
     local gui=Instance.new('ScreenGui');gui.Name='_WorldExportQuality';gui.ResetOnSpawn=false;gui.DisplayOrder=1000
     local panel=Instance.new('Frame');panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5)
     panel.Size=UDim2.fromScale(.82,.56);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
@@ -103,8 +103,8 @@ local function chooseQuality()
         item.Position=UDim2.fromScale(.06,y);item.Size=UDim2.fromScale(.88,height);item.Parent=panel
         return item
     end
-    label('Export quality',.05,.12,24)
-    label('High: adaptive exploration, full captured properties, temporary storage.\nLow: quick geometry scan. Textures may be incomplete.',.20,.24,16)
+    label('Export option',.05,.12,24)
+    label('Option 1: earlier export method.\nOption 2: current alternate method.',.20,.24,16)
     local event=Instance.new('BindableEvent');local selected,finished
     local function button(text,x,color,value)
         local item=Instance.new('TextButton');item.Text=text;item.TextSize=18;item.Font=Enum.Font.GothamMedium
@@ -113,8 +113,8 @@ local function chooseQuality()
         local round=Instance.new('UICorner');round.CornerRadius=UDim.new(0,9);round.Parent=item
         item.Activated:Connect(function() if not finished then finished=true;selected=value;event:Fire() end end)
     end
-    button('High quality',.06,Color3.fromRGB(56,98,189),'High')
-    button('Low quality',.52,Color3.fromRGB(57,128,104),'Low')
+    button('Option 1',.06,Color3.fromRGB(56,98,189),'High')
+    button('Option 2',.52,Color3.fromRGB(57,128,104),'Low')
     local cancel=Instance.new('TextButton');cancel.BackgroundTransparency=1;cancel.Text='Cancel';cancel.TextSize=16
     cancel.TextColor3=Color3.fromRGB(185,190,203);cancel.Position=UDim2.fromScale(.3,.78);cancel.Size=UDim2.fromScale(.4,.12);cancel.Parent=panel
     cancel.Activated:Connect(function() if not finished then finished=true;event:Fire() end end)
@@ -127,9 +127,8 @@ end
 local selectedQuality=EXPORT_WHOLE_PLACE and chooseQuality() or nil
 if EXPORT_WHOLE_PLACE and not selectedQuality then return end
 if selectedQuality then
-    STREAM_SCAN.MaxInstances=selectedQuality=="High" and 250000 or 150000
-    STREAM_SCAN.RefreshInterval=selectedQuality=="High" and 2 or .75
     if selectedQuality=="Low" then
+        STREAM_SCAN.MaxInstances=150000
         -- Low uses quick geometry sweeps with short waits.
         STREAM_SCAN.Mode="Geometry";STREAM_SCAN.GeometryOnly=true
         STREAM_SCAN.Spacing=nil;STREAM_SCAN.HeightStep=nil
@@ -139,16 +138,10 @@ if selectedQuality then
         STREAM_SCAN.MaxStops=48;STREAM_SCAN.MaxRequests=48;STREAM_SCAN.MaxDuration=90
         MAXIMIZE_GRAPHICS_QUALITY=false
     else
-        -- High selects useful streaming regions from newly discovered geometry.
-        STREAM_SCAN.Mode="Adaptive";STREAM_SCAN.GeometryOnly=false
-        STREAM_SCAN.Radius=8;STREAM_SCAN.LayersAbove=32;STREAM_SCAN.LayersBelow=32
-        STREAM_SCAN.Spacing=nil;STREAM_SCAN.HeightStep=nil
-        STREAM_SCAN.MovementMode="Teleport";STREAM_SCAN.RefreshInterval=2
-        STREAM_SCAN.RequestTimeout=1.5;STREAM_SCAN.EmptyProbes=2;STREAM_SCAN.MaxCandidates=12000
-        STREAM_SCAN.MinimumWait=.15;STREAM_SCAN.QuietTime=.25;STREAM_SCAN.MaximumWait=1
-        STREAM_SCAN.MaxStops=100;STREAM_SCAN.MaxRequests=100;STREAM_SCAN.MaxDuration=180
-        -- Property/asset references can be saved without forcing the iPad to render at level 10.
-        MAXIMIZE_GRAPHICS_QUALITY=false
+        -- Native baseline: bcdec51, published 2026-12-04 at 9:07 PM Central.
+        -- The STREAM_SCAN defaults above are that baseline's settings.
+        STREAM_SCAN.MaxInstances=75000;STREAM_SCAN.RefreshInterval=.5
+        MAXIMIZE_GRAPHICS_QUALITY=true
     end
 end
 local function createCancelPanel(token)

@@ -1748,7 +1748,10 @@ local function exportWithPolicy(input, registerRestore,control)
         if not ok then callbackFailure = tostring(failure); error(callbackFailure, 0) end
     end
     local snapshotStore
-    if quality then
+    -- Option 1 restores the pre-profile native-copy/one-pass output path.
+    -- Option 2 retains its existing encoded in-memory capture behavior.
+    if quality=='High' then log('Option 1: native capture; one final serialization and write.') end
+    if quality=='Low' then
         local sessionOptions=table.clone(options)
         sessionOptions.SnapshotSession=true;sessionOptions.SnapshotQuality=quality
         -- Repeated meshes often carry identical shared binary data. Bound this hash cache
@@ -1884,4 +1887,4 @@ return function(options)
     if control:IsCancelled() then return nil,{Cancelled=true,CleanupFailures=failures} end
     if not ok then error(result,0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true, NativeOption1 = true }
