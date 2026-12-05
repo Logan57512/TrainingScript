@@ -10,21 +10,28 @@ local STREAM_SCAN = {
     Mode = "Explore", -- Explore unknown bounds; use "Bounds" for a supplied box or "Grid" for fixed layers.
     Radius = 2, -- Bounded horizontal search: +/- two cells from the start.
     -- Spacing defaults to the game's StreamingMinRadius, clamped to 32..256 studs.
-    HeightStep = 64,
-    LayersBelow = 2,
-    LayersAbove = 32, -- Vertical probes up to 2048 studs above the starting position.
+    -- HeightStep defaults to min(Spacing, 96) for overlapping layers.
+    LayersBelow = 22, -- Search below the start too; visits stop above the engine kill plane.
+    LayersAbove = 22, -- Up to roughly 2100 studs above/below at the default 96-stud step.
     -- Bounds = { Min = Vector3.new(-256, 0, -256), Max = Vector3.new(256, 2048, 256) },
     -- Center = Vector3.new(0, 100, 0),
     -- HeightOffsets = { -64, 0, 64, 128 }, -- Optional replacement for automatic layers.
     -- Positions = { Vector3.new(0, 100, 0) }, -- Optional absolute route.
     VisitRegions = VISIT_REGIONS,
+    MovementMode = "Smooth", -- Continuous controlled movement; "Teleport" retains instant visits.
+    MovementSpeed = 96, -- Studs per second; capture stays active along the path.
+    MovementStep = 0.05,
+    -- RequestDistance defaults to Spacing; successful nearby requests are reused while moving.
+    RefreshInterval = 0.5, -- Coalesce live property changes; removals retain the last observed copy.
+    CaptureWorkBudget = 0.006,
     PreserveReusedParts = true, -- Retain prior placements of detached/reused anchored parts.
-    RequestTimeout = 5,
-    MinimumWait = 1.5,
-    QuietTime = 1,
-    MaximumWait = 5,
-    MaxDuration = 300, -- Scan budget; serialization/decompilation may take longer.
-    MaxRequests = 100,
+    RequestTimeout = 2,
+    MinimumWait = 0.25,
+    QuietTime = 0.35,
+    MaximumWait = 2.5,
+    MaxDuration = 180, -- Scan budget; serialization/decompilation may take longer.
+    MaxRequests = 60,
+    MaxStops = 100,
     MaxInstances = 75000,
 }
 local MAXIMIZE_GRAPHICS_QUALITY = true
@@ -59,7 +66,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end

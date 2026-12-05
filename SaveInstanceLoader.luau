@@ -247,6 +247,12 @@ local CAPTURE_REFERENCE_FIELDS = {
 -- Incremental detached snapshots. Originals are never moved or edited.
 -- Plan requests inside a bounded search window; empty cells never establish a map edge.
 local function planStreamRequests(root, scan, center, number)
+    local minimumVisitY
+    if scan.VisitRegions == true then
+        local ok, height = pcall(function() return root.FallenPartsDestroyHeight end)
+        if ok and type(height)=="number" and height==height and math.abs(height)<100000 then minimumVisitY=height+16 end
+        if scan.MinVisitY~=nil then minimumVisitY=math.max(minimumVisitY or -100000,number("MinVisitY",-100000,-100000,100000)) end
+    end
     local function vector(value, name)
         assert(typeof(value) == "Vector3", name .. " must be a Vector3.")
         for _, n in ipairs({ value.X, value.Y, value.Z }) do
@@ -254,11 +260,14 @@ local function planStreamRequests(root, scan, center, number)
         end
         return value
     end
+    local function visitHeight(position)
+        assert(not minimumVisitY or position.Y>=minimumVisitY, "Visit position is below the configured safe height above FallenPartsDestroyHeight.")
+    end
     vector(center, "StreamScan.Center")
     local radiusOk, streamRadius = pcall(function() return root.StreamingMinRadius end)
     if not radiusOk or type(streamRadius) ~= "number" or streamRadius ~= streamRadius or streamRadius <= 0 then streamRadius = 128 end
     local spacing = number("Spacing", math.clamp(streamRadius, 32, 256), 32, 8192)
-    local heightStep = number("HeightStep", math.min(spacing, 64), 16, 8192)
+    local heightStep = number("HeightStep", math.min(spacing, 96), 16, 8192)
     if spacing > streamRadius or heightStep > streamRadius then
         warn("[SaveInstance] Request spacing exceeds the minimum streaming radius; gaps may remain between cells.")
     end
@@ -268,7 +277,7 @@ local function planStreamRequests(root, scan, center, number)
     assert(mode == "Explore" or mode == "Bounds" or mode == "Grid", "StreamScan.Mode must be Explore, Bounds or Grid.")
     if positions ~= nil then
         assert(type(positions) == "table" and #positions > 0 and #positions <= 500, "StreamScan.Positions must contain 1..500 coordinates.")
-        for _, position in ipairs(positions) do vector(position, "StreamScan.Positions entry") end
+        for _, position in ipairs(positions) do vector(position, "StreamScan.Positions entry"); visitHeight(position) end
         route.Total = #positions
         function route:Next()
             self.Visited += 1
@@ -279,6 +288,7 @@ local function planStreamRequests(root, scan, center, number)
         local low, high = vector(scan.Bounds.Min, "Bounds.Min"), vector(scan.Bounds.Max, "Bounds.Max")
         assert(low.X <= high.X and low.Y <= high.Y and low.Z <= high.Z, "Bounds.Min must be below Bounds.Max on each axis.")
         local nx, ny, nz = math.ceil((high.X-low.X)/spacing)+1, math.ceil((high.Y-low.Y)/heightStep)+1, math.ceil((high.Z-low.Z)/spacing)+1
+        visitHeight(low)
         route.Total = nx*ny*nz
         function route:Next()
             if self.Visited >= self.Total then return nil end
@@ -309,6 +319,14 @@ local function planStreamRequests(root, scan, center, number)
             assert(type(height) == "number" and height == height and math.abs(height) <= 100000, "Invalid scan height offset.")
             assert(not unique[height], "HeightOffsets contains a duplicate height."); unique[height] = true
         end
+        if minimumVisitY then
+            local safeHeights = {}
+            for _, height in ipairs(heights) do
+                if center.Y+height>=minimumVisitY then safeHeights[#safeHeights+1]=height end
+            end
+            assert(#safeHeights>0, "No scan layers are above the configured safe visit height.")
+            heights=safeHeights
+        end
         route.Total = (2*radius+1)^2*#heights
         if mode == "Grid" then
             positions = {}
@@ -327,6 +345,7 @@ local function planStreamRequests(root, scan, center, number)
             end
         else
             local pending, seen, previous, sequence = {}, {}, nil, 0
+            local lastPosition = center
             local function enqueue(x,y,z,gain,seed)
                 if math.abs(x)>radius or math.abs(z)>radius or y<1 or y>#heights then return end
                 local key = x .. ":" .. y .. ":" .. z
@@ -346,13 +365,16 @@ local function planStreamRequests(root, scan, center, number)
                 local best, score = 1, -math.huge
                 for index, cell in ipairs(pending) do
                     local candidate
-                    if cell.seed then candidate = 100000-cell.order
-                    elseif self.Visited % 4 == 0 then candidate = -cell.order
-                    else candidate = math.min(cell.gain,100)-.01*cell.order end
+                    local point = center+Vector3.new(cell.x*spacing,heights[cell.y],cell.z*spacing)
+                    local distance = (point-lastPosition).Magnitude/spacing
+                    -- Nearest elevation first; break equal-distance ties downward to avoid repeated up/down jumps.
+                    if cell.seed then candidate = 100000-distance+(point.Y<lastPosition.Y and .0001 or 0)-cell.order*.000001
+                    else candidate = math.log(1+math.min(cell.gain,1000))*.5-distance-cell.order*.000001 end
                     if candidate>score then best,score=index,candidate end
                 end
                 local cell = table.remove(pending,best); previous = cell; self.Visited += 1
-                return center+Vector3.new(cell.x*spacing,heights[cell.y],cell.z*spacing)
+                lastPosition = center+Vector3.new(cell.x*spacing,heights[cell.y],cell.z*spacing)
+                return lastPosition
             end
         end
     end
@@ -369,7 +391,7 @@ local function createRegionVisitor(player, enabled, registerCleanup)
         "Region visits require a living, unseated character.")
     local pivot, start = character:GetPivot(), root.Position
     local anchored, linear, angular = root.Anchored, root.AssemblyLinearVelocity, root.AssemblyAngularVelocity
-    local expected, restored
+    local expected, restored, moveFailed
     local visitor = {}
     function visitor:Restore()
         if restored then return end
@@ -380,8 +402,8 @@ local function createRegionVisitor(player, enabled, registerCleanup)
             if not ok then failures[#failures+1] = tostring(failure) end
         end
         if root.Parent then
-            if player.Character == character and character.Parent and humanoid.Health > 0 then
-                if not expected or (root.Position-expected).Magnitude <= 16 then
+            if player.Character == character and character.Parent and humanoid.Health > 0 and not humanoid.SeatPart and not humanoid.Sit then
+                if moveFailed or not expected or (root.Position-expected).Magnitude <= 16 then
                     attempt(function() character:PivotTo(pivot) end)
                 else
                     warn("[SaveInstance] The game moved the character; leaving its position unchanged during cleanup.")
@@ -395,7 +417,7 @@ local function createRegionVisitor(player, enabled, registerCleanup)
     end
     registerCleanup(function() visitor:Restore() end, "restore character position and physics")
     function visitor:Check()
-        if player.Character ~= character or not root.Parent or not character.Parent or humanoid.Health <= 0 then return false end
+        if player.Character ~= character or not root.Parent or not character.Parent or humanoid.Health <= 0 or humanoid.SeatPart or humanoid.Sit then return false end
         return not expected or root.Anchored and (root.Position-expected).Magnitude <= 16
     end
     function visitor:Visit(position)
@@ -403,9 +425,25 @@ local function createRegionVisitor(player, enabled, registerCleanup)
         root.Anchored = true
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
-        character:PivotTo(pivot + (position-start))
+        local moved, failure = pcall(character.PivotTo, character, pivot + (position-start))
+        if not moved then moveFailed = true; error(failure, 0) end
         expected = position
         assert(self:Check(), "Character visit was rejected; stopping visits.")
+    end
+    function visitor:Travel(position, speed, step, tick)
+        assert(self:Check(), "Character changed or was moved by the game; stopping visits.")
+        local origin = root.Position
+        local delta, travelled = position-origin, 0
+        local distance = delta.Magnitude
+        self:Visit(origin)
+        while travelled < distance do
+            local dt = task.wait(step)
+            if not tick() then return false end
+            -- Never catch up with one large jump after a stalled frame.
+            travelled = math.min(distance, travelled+speed*math.min(.1,math.max(.001,dt or step)))
+            self:Visit(origin+delta*(travelled/distance))
+        end
+        return true
     end
     warn("[SaveInstance] Region visits temporarily hold and move the character. Game scripts may react to movement; visits stop on death, respawn or displacement.")
     return visitor
@@ -428,6 +466,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     local maxDuration = number("MaxDuration", 90, 1, 1800)
     local maxInstances = number("MaxInstances", 50000, 1, 1000000, true)
     local maxRequests = number("MaxRequests", 25, 1, 500, true)
+    local maxStops = number("MaxStops", maxRequests, 1, 1000, true)
+    local movementMode = scan.MovementMode or "Teleport"
+    assert(movementMode == "Smooth" or movementMode == "Teleport", "MovementMode must be Smooth or Teleport.")
+    local movementSpeed = number("MovementSpeed", 96, 16, 512)
+    local movementStep = number("MovementStep", .05, .02, .1)
+    local refreshInterval = number("RefreshInterval", .5, .1, 5)
+    local captureWorkBudget = number("CaptureWorkBudget", .006, .001, .05)
     local center = scan.Center
     if center == nil then
         local character = player.Character
@@ -440,12 +485,15 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     end
     assert(typeof(center) == "Vector3", "No scan center is available; set StreamScan.Center to a Vector3.")
     local route = planStreamRequests(root, scan, center, number)
-    local records, order, dirty, connections = {}, {}, {}, {}
+    local requestDistance = number("RequestDistance", route.Spacing, 16, 8192)
+    local focus, localGeometry, lastRefresh = center, 0, -math.huge
+    local records, order, dirty, connections, visualDirty, pendingActivity = {}, {}, {}, {}, {}, {}
     local referenceKeys, archived, archivedByOriginal = {}, {}, {}
     local preserveReused = scan.PreserveReusedParts == true
     assert(scan.VisitRegions == nil or type(scan.VisitRegions) == "boolean", "VisitRegions must be a boolean.")
     local result = { Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
-        Captured = 0, Parts = 0, ArchivedParts = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0 }
+        Captured = 0, Parts = 0, ArchivedParts = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0,
+        Stops = 0, BusyStops = 0, CaptureSeconds = 0, TravelSeconds = 0, RequestWaitSeconds = 0, SettleSeconds = 0 }
     local excluded, failedClasses = {}, {}
     local ignore = options.IgnoreList or {}
     local classIgnore = {}
@@ -454,6 +502,30 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     end
     local fatal, worker, stopped = nil, nil, false
     local began, lastArrival = os.clock(), os.clock()
+    local appearanceProperties = { TextureID=true, TextureContent=true, TextureId=true, Texture=true,
+        ColorMap=true, ColorMapContent=true, NormalMap=true, NormalMapContent=true,
+        MetalnessMap=true, MetalnessMapContent=true, RoughnessMap=true, RoughnessMapContent=true,
+        MeshId=true, MeshContent=true, MaterialVariant=true }
+    local visualClasses = { SurfaceAppearance=true, Decal=true, Texture=true, SpecialMesh=true }
+    local function localVisual(object)
+        local part = object
+        if not part:IsA("BasePart") then
+            if not visualClasses[part.ClassName] then return false end
+            local depth = 0
+            repeat part=part.Parent; depth+=1 until not part or part:IsA("BasePart") or depth>=32
+        end
+        if not part or not part:IsA("BasePart") or not part.Anchored or not part:IsDescendantOf(root) then return false end
+        local delta = part.Position-focus
+        local extent = part.Size.Magnitude*.5
+        return math.abs(delta.X)<=route.Spacing+extent and math.abs(delta.Z)<=route.Spacing+extent
+            and math.abs(delta.Y)<=math.max(route.HeightStep,64)+extent
+    end
+    local function noteArrival(object)
+        if localVisual(object) then
+            lastArrival = os.clock()
+            if object:IsA("BasePart") then localGeometry+=1 end
+        end
+    end
     local function connect(signal, handler)
         local connection = signal:Connect(handler)
         connections[#connections + 1] = connection
@@ -471,7 +543,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         end
         for _, entry in ipairs(archived) do pcall(function() entry.copy:Destroy() end) end
         table.clear(archived); table.clear(archivedByOriginal)
-        table.clear(records); table.clear(order); table.clear(dirty)
+        table.clear(records); table.clear(order); table.clear(dirty); table.clear(visualDirty); table.clear(pendingActivity)
         table.clear(result.Overrides); table.clear(result.Aliases); table.clear(result.OriginalByClone)
     end, "release captured geometry")
     local function excludedObject(object)
@@ -523,8 +595,17 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     local function archivePlacement(object, entry)
         local groups = archivedByOriginal[object] or {}
         for _, group in ipairs(groups) do if samePlacement(group.root, entry.copy) then return end end
-        local nodes, aliases, batch = { object }, {}, {}
-        for _, child in ipairs(object:GetDescendants()) do nodes[#nodes+1] = child end
+        local nodes, aliases, batch = {}, {}, {}
+        local function retainedSubtree(node)
+            nodes[#nodes+1] = node
+            local current = records[node]
+            if current then
+                for child in pairs(current.children or {}) do
+                    if records[child] and records[child].parent==node then retainedSubtree(child) end
+                end
+            end
+        end
+        retainedSubtree(object)
         for _, node in ipairs(nodes) do
             local current = records[node]
             if current and current.copy and not current.live then
@@ -560,15 +641,26 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         local entry = records[object]
         if not entry then
             if #order+#archived >= maxInstances then fatal = "Region capture reached MaxInstances (" .. maxInstances .. ")."; return end
-            entry = { original = object, parent = parent }
+            entry = { original = object, parent = parent, children = {} }
             records[object] = entry; order[#order + 1] = entry
             local connected, failure = pcall(function()
                 connect(object.Changed, function(property)
-                    if not stopped and property ~= "Parent" then dirty[object] = true end
+                    if not stopped and property ~= "Parent" then
+                        dirty[object] = true
+                        if appearanceProperties[property] then
+                            visualDirty[object]=true
+                            pendingActivity[object] = pendingActivity[object] or false
+                        end
+                        if (property == "CFrame" or property == "Size" or property == "Anchored")
+                            and os.clock()-(entry.arrivedAt or 0)<.5 then pendingActivity[object] = pendingActivity[object] or false end
+                    end
                 end)
             end)
             if not connected then entry.watchFailure = tostring(failure) end
-            lastArrival = os.clock()
+            local watched, signal = pcall(function() return object.AttributeChanged end)
+            if watched and signal then connect(signal, function() if not stopped then dirty[object] = true end end) end
+            entry.arrivedAt = os.clock()
+            pendingActivity[object]=true
         end
         -- A detached anchored part can be reused by a game's pool at another placement.
         -- Preserve its previous detached subtree before refreshing the active identity.
@@ -576,9 +668,11 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             and object.Anchored and entry.copy.Anchored and not samePlacement(entry.copy, object) then
             archivePlacement(object, entry)
         end
-        if entry.removed and not removing then lastArrival = os.clock() end
+        if entry.removed and not removing then entry.arrivedAt = os.clock(); pendingActivity[object]=true end
         entry.removed = removing == true
+        if entry.parent~=parent and records[entry.parent] then records[entry.parent].children[object]=nil end
         entry.parent = parent
+        if records[parent] then records[parent].children[object]=true end
         if object:IsA("Terrain") then
             entry.copy = object; entry.live = true
             return
@@ -604,24 +698,51 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if got and type(bytes) == "string" and #bytes > 0 then entry.bytecode = bytes end
         end
         dirty[object] = nil
+        visualDirty[object] = nil
     end
     local function guardedCapture(object, removing)
+        local started = os.clock()
         local ok, failure = pcall(capture, object, removing)
+        result.CaptureSeconds += os.clock()-started
         if not ok then fatal = "Snapshot failed: " .. tostring(failure) end
     end
-    local function flush()
+    local function flush(force)
+        assert(not fatal, fatal)
+        local now = os.clock()
+        local visualOnly = force == "visual"
+        if not force and now-lastRefresh<refreshInterval then return end
+        lastRefresh = now
         local pending = dirty; dirty = {}
         local n = 0
         for object in pairs(pending) do
-            guardedCapture(object)
-            n += 1
-            if n % 250 == 0 then task.wait() end
+            if visualOnly and (not visualDirty[object] or not localVisual(object)) then
+                dirty[object] = true
+            elseif not force and os.clock()-now>=captureWorkBudget then
+                dirty[object] = true
+            else
+                guardedCapture(object)
+                n += 1
+                if force and n % 250 == 0 then task.wait() end
+            end
         end
         assert(not fatal, fatal)
     end
+    local function activityTick()
+        -- Resolve position after the spawning script has finished assigning properties.
+        local pending=pendingActivity; pendingActivity={}
+        for object, arrival in pairs(pending) do
+            if arrival then noteArrival(object)
+            elseif localVisual(object) then lastArrival=os.clock() end
+        end
+    end
     -- Subscribe before the first scan, so arrivals during it are retained too.
     connect(root.DescendantAdded, function(object) guardedCapture(object) end)
-    connect(root.DescendantRemoving, function(object) guardedCapture(object, true) end)
+    connect(root.DescendantRemoving, function(object)
+        -- Deferred signals can run after Parent is nil or after the pool has reused the part.
+        -- Keep the last observed copy and hierarchy; never replace them with the new placement here.
+        local entry = records[object]
+        if entry then entry.removed=true; dirty[object]=nil end
+    end)
     for index, object in ipairs(root:GetDescendants()) do
         if not records[object] then guardedCapture(object) end
         if index % 250 == 0 then flush(); task.wait() end
@@ -632,61 +753,95 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     local visitStopped = false
     local function validVisit()
         if visitor and not visitor:Check() then
+            if not visitStopped then warn("[SaveInstance] Character died, respawned, became seated or was displaced; ending the coverage scan.") end
             visitStopped = true
-            warn("[SaveInstance] Character died, respawned or was displaced; ending the coverage scan.")
             return false
         end
         return true
     end
-    log(string.format("Retained %d initial objects. Search window: %s cells, spacing %.0f, height step %.0f; visits %s.",
-        result.Captured, tostring(route.Total), route.Spacing, route.HeightStep, visitor and "enabled" or "disabled"))
-    local gainedParts, reason = 0, "request budget"
-    for index = 1, maxRequests do
-        if os.clock()-began >= maxDuration then reason = "time budget"; break end
-        if not validVisit() then reason = "character changed"; break end
+    log(string.format("Retained %d initial objects. Search window: %s cells, spacing %.0f, height step %.0f; movement %s. Limits: %d stops, %d requests, %.0fs.",
+        result.Captured, tostring(route.Total), route.Spacing, route.HeightStep, visitor and movementMode or "request only", maxStops, maxRequests, maxDuration))
+    local gainedParts, reason, lastRequested = 0, "stop budget", nil
+    for index = 1, maxStops do
+        if os.clock()-began>=maxDuration then reason="time budget"; break end
+        if not validVisit() then reason="character changed"; break end
         local position = route:Next(gainedParts)
-        if not position then reason = "search window visited"; break end
-        assert(typeof(position) == "Vector3" and position.Magnitude < 20000000, "Invalid requested world position.")
-        flush()
-        local before, beforeParts, done, succeeded, failure = result.Captured, result.Parts, false, false, nil
-        log(string.format("Region %d/%s: requesting (%.1f, %.1f, %.1f).", index, tostring(math.min(route.Total,maxRequests)), position.X, position.Y, position.Z))
-        local deadline = math.min(began+maxDuration, os.clock()+requestTimeout+.5)
-        worker = task.spawn(function()
-            succeeded, failure = pcall(player.RequestStreamAroundAsync, player, position, requestTimeout)
-            done = true
-        end)
-        while not done and os.clock()<deadline and validVisit() do task.wait(.1); flush() end
-        if not done then pcall(task.cancel, worker) end
-        worker = nil
-        result.Requests += 1
-        if visitStopped then reason = "character changed"; break end
-        if not done or not succeeded then
-            result.RequestFailures += 1
-            warn("[SaveInstance] Region request did not complete successfully: " .. tostring(done and failure or "time budget exceeded"))
+        if not position then reason="search window visited"; break end
+        assert(typeof(position)=="Vector3" and position.Magnitude<20000000,"Invalid requested world position.")
+        local request = not visitor or not lastRequested or (position-lastRequested).Magnitude>=requestDistance
+        if request and result.Requests>=maxRequests then reason="request budget"; break end
+        focus, lastArrival = position, os.clock()
+        local before, beforeGeometry = result.Captured, localGeometry
+        local done, succeeded, failure = not request, not request, nil
+        local deadline = math.min(began+maxDuration,os.clock()+requestTimeout+.1)
+        if request then
+            result.Requests+=1
+            worker=task.spawn(function()
+                succeeded,failure=pcall(player.RequestStreamAroundAsync,player,position,requestTimeout)
+                done=true
+            end)
         end
-        if os.clock()-began >= maxDuration then reason = "time budget"; break end
-        if visitor then
-            local moved, moveFailure = pcall(function() visitor:Visit(position) end)
-            if not moved then
-                warn("[SaveInstance] Ending region visits: " .. tostring(moveFailure))
-                reason = "visit failed"; break
+        local function tick()
+            activityTick()
+            if request and not done and os.clock()>=deadline then
+                if worker then pcall(task.cancel,worker); worker=nil end
+                done, succeeded, failure = true, false, "request time budget exceeded"
             end
+            flush()
+            return validVisit() and os.clock()-began<maxDuration
         end
-        local settleStart = os.clock()
+        if visitor then
+            local travelStarted=os.clock()
+            local moved,completed=pcall(function()
+                if movementMode=="Smooth" then return visitor:Travel(position,movementSpeed,movementStep,tick) end
+                visitor:Visit(position); return true
+            end)
+            result.TravelSeconds+=os.clock()-travelStarted
+            if not moved then
+                warn("[SaveInstance] Ending region visits: " .. tostring(completed));reason="visit failed"; break
+            end
+            if not completed then reason=visitStopped and "character changed" or "time budget"; break end
+        end
+        local requestWaitStarted=os.clock()
+        while not done and tick() do task.wait(.05) end
+        result.RequestWaitSeconds+=os.clock()-requestWaitStarted
+        if worker and not done then pcall(task.cancel,worker) end
+        worker=nil
+        if visitStopped then reason="character changed"; break end
+        if os.clock()-began>=maxDuration then reason="time budget"; break end
+        if request then
+            if not done or not succeeded then
+                result.RequestFailures+=1
+                warn("[SaveInstance] Region request did not complete successfully: " .. tostring(failure or "time budget exceeded"))
+            else lastRequested=position end
+        end
+        result.Stops+=1
+        local settleStart=os.clock()
         repeat
-            task.wait(.1); flush()
+            task.wait(.05); activityTick(); flush()
         until not validVisit() or os.clock()-began>=maxDuration or os.clock()-settleStart>=maximumWait
             or os.clock()-settleStart>=minimumWait and os.clock()-lastArrival>=quietTime
-        gainedParts = result.Parts-beforeParts
-        log(string.format("Region %d: retained %d new objects, including %d part placements (%d total).", index, result.Captured-before, gainedParts, result.Captured))
-        if visitStopped then reason = "character changed"; break end
-        if result.Requests == route.Total then reason = "search window visited" end
+        -- Capture late asset assignments before movement releases or reuses the local geometry.
+        flush("visual")
+        result.SettleSeconds+=os.clock()-settleStart
+        local busy=os.clock()-lastArrival<quietTime and os.clock()-settleStart>=maximumWait
+        if busy then result.BusyStops+=1 end
+        gainedParts=localGeometry-beforeGeometry
+        log(string.format("Stop %d/%s at (%.0f,%.0f,%.0f): %d new objects; %d nearby geometry arrivals; request %s; settle %.2fs%s.",
+            result.Stops,tostring(math.min(route.Total,maxStops)),position.X,position.Y,position.Z,
+            result.Captured-before,gainedParts,request and "sent" or "reused nearby request",os.clock()-settleStart,busy and " (still changing)" or ""))
+        if visitStopped then reason="character changed"; break end
+        if os.clock()-began>=maxDuration then reason="time budget"; break end
+        if result.Stops==route.Total then reason="search window visited" end
     end
-    flush()
+    -- One bounded final pass captures the latest dirty properties, not an endlessly changing world.
+    flush(true)
     disconnect()
-    -- Freeze capture before returning home, so pooled objects cannot overwrite it on return.
     if visitor then visitor:Restore() end
-    log(string.format("Coverage scan stopped: %s; %d/%s cells requested. Unknown bounds, unloaded content and game-specific generation prevent a full-map guarantee.", reason, result.Requests, tostring(route.Total)))
+    log(string.format("Coverage scan stopped: %s; %d/%s stops, %d/%d requests, %.1fs. Phase times: travel %.1fs, extra request wait %.1fs, settling %.1fs. Capture work %.1fs overlaps those phases; %d stops still changing.",
+        reason,result.Stops,tostring(route.Total),result.Requests,maxRequests,os.clock()-began,
+        result.TravelSeconds,result.RequestWaitSeconds,result.SettleSeconds,result.CaptureSeconds,result.BusyStops))
+    warn("[SaveInstance] Unknown bounds, unloaded content and game-specific generation prevent a full-map guarantee. Texture and mesh references are saved; asset data is not embedded.")
     -- No copies are parented into the live game. USSI reads this detached hierarchy.
     result.Overrides[root] = { __Children = {} }
     for _, entry in ipairs(order) do
@@ -915,7 +1070,9 @@ local function exportWithPolicy(input, registerRestore)
             log("Streaming is disabled; region requests are unnecessary. Exporting the loaded world.")
         end
     end
+    local serializationStarted=os.clock()
     exporter(options)
+    log(string.format("Serialization, decompilation and output completed in %.1fs.",os.clock()-serializationStarted))
     if decompiler then
         local attempted, failed = 0, 0
         for _ in pairs(attemptedScripts) do attempted += 1 end
@@ -944,4 +1101,4 @@ return function(options)
     busy = false
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true }
