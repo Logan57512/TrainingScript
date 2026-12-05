@@ -4764,6 +4764,7 @@ local function synsaveinstance(...)
 		ExtraInstances = {},
 		InstanceOverrides = false,
 		ReferenceAliases = false,
+		RegisterCleanup = false,
 		SnapshotSession = false,
 		SnapshotDigest = false,
 		SnapshotQuality = false,
@@ -5061,6 +5062,9 @@ local function synsaveinstance(...)
 		end
 	end
 
+	if OPTIONS.RegisterCleanup then
+		OPTIONS.RegisterCleanup(function() USSI.Running=nil end,'release serializer initialization')
+	end
 	if not writefile and not (OPTIONS.Callback or OPTIONS.CopyToClipboard) then
 		local function coreCall(method, ...)
 			local StarterGui = service.StarterGui
@@ -5459,6 +5463,9 @@ local function synsaveinstance(...)
 		end
 
 		savedFiles[placename] = true
+		if OPTIONS.RegisterCleanup then
+			OPTIONS.RegisterCleanup(function() savedFiles[placename]=nil end,'release serializer output reservation')
+		end
 
 		if mode ~= "scripts" then
 			IgnorePropertiesOfNotScriptsOnScriptsMode = nil
@@ -7545,6 +7552,12 @@ local function synsaveinstance(...)
 			end
 		end
 	end
+	if OPTIONS.RegisterCleanup then
+		OPTIONS.RegisterCleanup(function()
+			Cleanup(true)
+			if LoadingThread then pcall(task.cancel,LoadingThread);LoadingThread=nil end
+		end,'release serializer connections and status')
+	end
 	do
 		local Players = service.Players
 
@@ -8184,6 +8197,11 @@ local function synsaveinstance(...)
 	end
 	assert(not OPTIONS.ChunkSink or not OPTIONS.Binary,'ChunkSink supports XML only')
 	local old_gethiddenproperty
+	if OPTIONS.RegisterCleanup then
+		OPTIONS.RegisterCleanup(function()
+			if old_gethiddenproperty then gethiddenproperty=old_gethiddenproperty end
+		end,'restore serializer property access')
+	end
 	if OPTIONS.IgnoreSpecialProperties and gethiddenproperty then
 		old_gethiddenproperty = gethiddenproperty
 		gethiddenproperty = nil
