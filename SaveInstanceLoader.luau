@@ -6,7 +6,13 @@ local LIBRARY_SHA256 = "113c2b7f674204514d7ec2a110c78b9579701aaba74827b22266379d
 local function log(message) print("[SaveInstance] " .. message) end
 
 -- SHA-256 for verifying the module before compilation or execution.
+local nativeSha256
 local function sha256(message, noYield)
+    if nativeSha256 then
+        local ok,value=pcall(nativeSha256,message,'sha256')
+        if ok and type(value)=='string' and #value==64 and value:match('^%x+$') then return value:lower() end
+        nativeSha256=nil
+    end
     local bit = bit32
     local band, bxor, bnot = bit.band, bit.bxor, bit.bnot
     local rshift, rrotate = bit.rshift, bit.rrotate
@@ -33,6 +39,7 @@ local function sha256(message, noYield)
         .. bigEndianWord(math.floor(bitLength / modulus)) .. bigEndianWord(bitLength % modulus)
     local state = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }
     local words = table.create(64)
+    local yieldedAt=os.clock()
     for blockStart = 1, #padded, 64 do
         for index = 1, 16 do
             local offset = blockStart + (index - 1) * 4
@@ -59,8 +66,8 @@ local function sha256(message, noYield)
         for index = 1, 8 do
             state[index] = (state[index] + nextState[index]) % modulus
         end
-        if not noYield and task and blockStart % 16384 == 1 then
-            task.wait()
+        if not noYield and task and blockStart%4096==1 and os.clock()-yieldedAt>=.004 then
+            task.wait();yieldedAt=os.clock()
         end
     end
     local digest = table.create(8)
@@ -68,6 +75,23 @@ local function sha256(message, noYield)
         digest[index] = string.format("%08x", word)
     end
     return table.concat(digest)
+end
+
+-- Use the executor's local SHA primitive only after text and binary test vectors pass.
+-- This is an optional local capability; there is no network hashing service.
+do
+    local candidate=type(crypt)=='table' and crypt.hash
+    if type(candidate)=='function' then
+        local vectors={['']='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            abc='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+            ['a\0\255']='2d28501a66adef190c7f5b220994e76d5cc30f1eb165a8ca6cab56dfd57092fe'}
+        local valid=pcall(function()
+            for input,expected in pairs(vectors) do
+                local actual=candidate(input,'sha256');assert(type(actual)=='string' and actual:lower()==expected)
+            end
+        end)
+        if valid then nativeSha256=candidate end
+    end
 end
 
 local DEX_LOCAL_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/6969e57ce44358c4d7c8d66d90660c0d4c2df9eb/Dex%20Local"
@@ -169,48 +193,100 @@ local function maximizeGraphicsQuality(waitSeconds, registerRestore)
     if waitSeconds > 0 then task.wait(waitSeconds) end
 end
 
--- Owns only a unique temporary directory and detached, short-lived native copies.
+-- Owns only detached copies and its marked temporary directory.
+local SNAPSHOT_OWNER='{"Owner":"WorldExportSnapshots","Version":2}'
+local function cleanupStaleExportFiles()
+    if type(listfiles)~='function' or type(isfile)~='function' or type(isfolder)~='function' or type(delfile)~='function' then
+        log('Startup cleanup unavailable: filesystem listing/deletion is not exposed.');return
+    end
+    local ok,entries=pcall(listfiles,'')
+    if not ok or type(entries)~='table' then log('Could not list exporter scratch files for startup cleanup.');return end
+    local function basename(path) return type(path)=='string' and path:gsub('\\','/'):match('([^/]+)/?$') end
+    local environment=type(getgenv)=='function' and getgenv() or _G
+    local ussi=environment.USSI
+    local legacyActive=type(ussi)=='table' and (ussi.Running or type(ussi.SavedFiles)=='table' and next(ussi.SavedFiles)~=nil)
+    local removed,kept=0,0
+    for _,entry in ipairs(entries) do
+        local name=basename(entry)
+        local id=name and name:match('^WorldExportTmp_(%x+)$')
+        local cacheLabel,cacheHash
+        if name then cacheLabel,cacheHash=name:match('^(UniversalSynSaveInstance)_(%x+)%.luau$');if not cacheLabel then cacheLabel,cacheHash=name:match('^(DexLocalDecompiler)_(%x+)%.luau$') end end
+        if id and #id==32 and isfolder(name) and type(readfile)=='function' and type(delfolder)=='function' then
+            local listed,children=pcall(listfiles,name)
+            local owned=false
+            pcall(function() owned=readfile(name..'/owner.json')==SNAPSHOT_OWNER end)
+            -- Legacy failed exports have no owner marker; require their complete manifest.
+            if not owned and not legacyActive then pcall(function()
+                local m=game:GetService('HttpService'):JSONDecode(readfile(name..'/manifest.json'))
+                owned=m.Version==1 and type(m.Nodes)=='table' and type(m.Roots)=='table'
+            end) end
+            local safe=owned and listed and type(children)=='table'
+            if safe then for _,child in ipairs(children) do
+                local leaf=basename(child)
+                if not leaf or not (leaf=='owner.json' or leaf=='manifest.json' or leaf=='probe.txt' or leaf:match('^page_%d+%.json$') or leaf:match('^shared_%d+%.txt$') or leaf:match('^shared_%d+%.xml$')) or not isfile(name..'/'..leaf) then safe=false;break end
+            end end
+            if safe then
+                for _,child in ipairs(children) do
+                    local leaf=basename(child)
+                    if leaf~='owner.json' and leaf~='manifest.json' then local deleted=pcall(delfile,name..'/'..leaf);if not deleted then safe=false end end
+                end
+                if safe then
+                    for _,leaf in ipairs({'manifest.json','owner.json'}) do if isfile(name..'/'..leaf) then local deleted=pcall(delfile,name..'/'..leaf);if not deleted then safe=false end end end
+                end
+                if safe then local deleted=pcall(delfolder,name);if deleted then removed+=1 else kept+=1 end else kept+=1 end
+            else kept+=1 end
+        elseif cacheHash and #cacheHash==64 and isfile(name) then
+            local current=cacheLabel=='UniversalSynSaveInstance' and LIBRARY_SHA256 or DEX_LOCAL_SHA256
+            if cacheHash~=current then local deleted=pcall(delfile,name);if deleted then removed+=1 end end
+        end
+    end
+    log(string.format('Startup cleanup: removed %d stale exporter folders/caches; kept %d unrecognized or undeletable folders. Finished exports are retained.',removed,kept))
+end
+
 local function newSnapshotStore(codec, quality, registerCleanup, delivered)
     local http=game:GetService('HttpService')
     local disk=quality=='High'
     local folder='WorldExportTmp_'..http:GenerateGUID(false):gsub('%W','')
-    local files,pages,pending,digests={},{},{},{}
+    local files,pages,pending,digests,natives={},{},{},{},{}
+    local queue,head={},1
     local pendingBytes,sequence,totalBytes=0,0,0
-    local ownsFolder=false
+    local ownsFolder,processing=false,false
     local cache,cacheOrder={},{}
     local store={disk=disk,folder=folder,rows={},written=0}
-    local function own(path) files[path]=true;return path end
+    local function destroy(native) if natives[native] then natives[native]=nil;native:Destroy() end end
     local function writeVerified(path,data)
-        assert(not isfile(path),'Temporary path already exists')
-        writefile(own(path),data)
+        assert(not isfile(path),'Temporary path already exists: '..path)
+        files[path]=true
+        local wrote,failure=pcall(function()
+            writefile(path,'')
+            for offset=1,#data,131072 do appendfile(path,data:sub(offset,offset+131071));task.wait() end
+        end)
+        assert(wrote,string.format('Temporary write failed: %s (%d bytes): %s',path,#data,tostring(failure)))
         assert(readfile(path)==data,'Temporary snapshot read-back failed: '..path)
-        digests[path]=sha256(data,true)
+        digests[path]=sha256(data)
         totalBytes+=#data
-        assert(totalBytes<=1024*1024*1024,'Temporary snapshot storage exceeded 1 GB; verified data is retained at '..folder)
+        assert(totalBytes<=1024*1024*1024,'Temporary snapshot storage exceeded 1 GB; data is retained at '..folder)
     end
     function store:ReadAux(path)
         local value=readfile(path)
-        assert(digests[path] and sha256(value,true)==digests[path],'Snapshot checksum failed: '..path)
+        assert(digests[path] and sha256(value)==digests[path],'Snapshot checksum failed: '..path)
         return value
     end
-    function store:Flush()
+    local function flushPage()
         if #pending==0 then return end
+        local items=pending;pending={};pendingBytes=0
         sequence+=1
         local path=folder..'/page_'..sequence..'.json'
-        local encoded={}
-        for i,item in ipairs(pending) do encoded[i]=item.encoded end
+        local encoded={};for i,item in ipairs(items) do encoded[i]=item.encoded end
         local payload='['..table.concat(encoded,',')..']'
         writeVerified(path,payload)
-        local page={path=path,refs=0,bytes=#payload}
-        pages[#pages+1]=page
-        for i,item in ipairs(pending) do
-            local row=item.row
-            row.pending=nil;row.page=page;row.slot=i
+        local page={path=path,refs=0,bytes=#payload};pages[#pages+1]=page
+        for i,item in ipairs(items) do
+            local row=item.row;row.pending=nil;row.page=page;row.slot=i
             if not row.dead then page.refs+=1 end
-            item.native:Destroy()
+            destroy(item.native)
         end
-        table.clear(pending);pendingBytes=0;self.written+=1
-        -- These pages contain no current or archived snapshots; replacements are verified first.
+        store.written+=1
         for _,old in ipairs(pages) do
             if old.refs==0 and files[old.path] then
                 local removed=pcall(delfile,old.path)
@@ -218,7 +294,40 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
             end
         end
     end
+    function store:Pump(all)
+        if processing then return end
+        processing=true
+        local ok,failure=pcall(function()
+            local lastYield=os.clock()
+            local count=0
+            -- Pause travel to drain bursts, retaining at most a small backlog between ticks.
+            local maximum=math.max(64,#queue-head+1-128)
+            while head<=#queue and (all or count<maximum) do
+                local row=queue[head];head+=1;count+=1
+                local lazy=row.lazy
+                if lazy and not row.dead then
+                    row.encoding=true
+                    local data=codec.Capture(lazy.native,lazy.original,lazy.bytecode)
+                    row.encoding=false;row.lazy=nil
+                    row.ClassName,row.Name=data.ClassName,data.Name
+                    if row.dead then destroy(lazy.native)
+                    elseif disk then
+                        local encoded=http:JSONEncode(data);row.pending=data
+                        pending[#pending+1]={row=row,encoded=encoded,native=lazy.native};pendingBytes+=#encoded
+                        if #pending>=64 or pendingBytes>=262144 then flushPage() end
+                    else row.data=data;destroy(lazy.native) end
+                end
+                if os.clock()-lastYield>=.004 or count%64==0 then task.wait();lastYield=os.clock() end
+            end
+            if head>#queue then table.clear(queue);head=1 end
+            if all then flushPage() end
+        end)
+        processing=false
+        assert(ok,'Snapshot encoding/storage failed: '..tostring(failure))
+    end
+    function store:Flush() self:Pump(true) end
     function store:Read(row)
+        assert(not row.lazy,'Snapshot encoding has not finished')
         if row.pending then return row.pending end
         if not disk then return row.data end
         local page=cache[row.page]
@@ -226,29 +335,24 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
             page=http:JSONDecode(self:ReadAux(row.page.path));cache[row.page]=page;cacheOrder[#cacheOrder+1]=row.page
             if #cacheOrder>8 then cache[table.remove(cacheOrder,1)]=nil end
         end
-        local data=page[row.slot]
-        assert(type(data)=='table' and data.Version==1,'Snapshot page is corrupt')
-        return data
+        local data=page[row.slot];assert(type(data)=='table' and data.Version==1,'Snapshot page is corrupt');return data
     end
     function store:Release(row)
         if row.dead then return end
         row.dead=true;row.data=nil;self.rows[row.id]=nil
         if row.page then row.page.refs-=1 end
+        if row.lazy and not row.encoding then destroy(row.lazy.native);row.lazy=nil end
     end
     function store:Capture(native,original,prior,bytecode)
-        local ok,data,attributes=pcall(codec.Capture,native,original,bytecode)
-        if not ok then native:Destroy();error(data,0) end
-        local encodedOk,encoded=pcall(http.JSONEncode,http,data)
-        if not encodedOk then native:Destroy();error(encoded,0) end
-        local digest=sha256(encoded,true)
-        if prior and prior.__snapshot and prior.digest==digest then native:Destroy();return prior end
-        local row={__snapshot=true,digest=digest,ClassName=data.ClassName,Name=data.Name,Parent=nil,
-            Archivable=true,LinkedSource='',AttributeReferences=attributes}
-        -- IDs never depend on array length after older rows are released.
+        -- Arrival callbacks retain native state only. No JSON encoding, hashing or file IO here.
+        natives[native]=true
+        local row={__snapshot=true,ClassName=native.ClassName,Name=native.Name,Parent=nil,Archivable=true,LinkedSource='',AttributeReferences={}}
         self.nextId=(self.nextId or 0)+1;row.id=self.nextId;self.rows[row.id]=row
         if original:IsA('BasePart') then row.CFrame=native.CFrame;row.Position=native.Position;row.Size=native.Size;row.Anchored=native.Anchored end
-        pcall(function() row.RunContext=native.RunContext end)
-        pcall(function() row.LinkedSource=native.LinkedSource end)
+        pcall(function() row.RunContext=native.RunContext end);pcall(function() row.LinkedSource=native.LinkedSource end)
+        for name,value in pairs(native:GetAttributes()) do
+            if typeof(value)=='InstanceHandle' then row.AttributeReferences['__attrRef_'..name]=value:Get() end
+        end
         local fullName=original:GetFullName()
         function row:GetFullName() return fullName end
         function row:IsA(class)
@@ -259,11 +363,15 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
         function row:GetAttributes() return {} end
         row.Read=function() return self:Read(row) end
         row.ReadBytecode=function() return codec.DecodeBytecode(self:Read(row)) end
-        if disk then
-            row.pending=data
-            pending[#pending+1]={row=row,encoded=encoded,native=native};pendingBytes+=#encoded
-            if #pending>=64 or pendingBytes>=512*1024 then self:Flush() end
-        else row.data=data;native:Destroy() end
+        local identity=native
+        if quality=='Low' and original:IsA('SurfaceAppearance') then
+            local parent=original.Parent
+            if parent and parent:IsA('MeshPart') then
+                local mesh={ClassName=parent.ClassName,Name=parent.Name,MeshId=parent.MeshId,IsA=function(_,class) return class=='MeshPart' end}
+                identity={Parent=mesh,IsA=function() return false end}
+            end
+        end
+        row.lazy={native=native,original=identity,bytecode=bytecode};queue[#queue+1]=row
         return row
     end
     function store:Manifest(capture)
@@ -273,11 +381,13 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
         for row in pairs(capture.OriginalByClone) do ids[row]=type(row)=='table' and row.id or nil end
         local manifest={Version=1,Partial=capture.Partial,Reason=capture.StopReason,Nodes={},Roots={}}
         for _,child in ipairs(capture.Overrides[capture.Root].__Children) do if type(child)=='table' and child.id then manifest.Roots[#manifest.Roots+1]=child.id end end
-        for row,entry in pairs(capture.OriginalByClone) do
+        local count=0
+        for row in pairs(capture.OriginalByClone) do
             if type(row)=='table' and row.__snapshot then
                 local refs={};for name,target in pairs(capture.Overrides[row].Properties) do refs[name]=ids[target] end
                 local children={};for _,child in ipairs(capture.Overrides[row].__Children) do if type(child)=='table' and child.id then children[#children+1]=child.id end end
                 manifest.Nodes[#manifest.Nodes+1]={Id=row.id,ClassName=row.ClassName,Name=row.Name,Page=row.page.path,Slot=row.slot,Children=children,References=refs}
+                count+=1;if count%64==0 then task.wait() end
             end
         end
         writeVerified(folder..'/manifest.json',http:JSONEncode(manifest))
@@ -285,31 +395,28 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
     function store:WriteAux(name,data) local path=folder..'/'..name;writeVerified(path,data);return path end
     function store:ClearReadCache() table.clear(cache);table.clear(cacheOrder) end
     registerCleanup(function()
-        for _,item in ipairs(pending) do pcall(function() item.native:Destroy() end) end
+        for native in pairs(natives) do pcall(destroy,native) end
         codec.Close()
         if disk and ownsFolder then
             if delivered() then
                 local leftovers=false
-                for path in pairs(files) do
-                    local removed=pcall(delfile,path)
-                    if not removed then leftovers=true end
-                end
+                for path in pairs(files) do local removed=pcall(delfile,path);if not removed then leftovers=true end end
                 local removed=pcall(delfolder,folder)
                 if leftovers or not removed then warn('[SaveInstance] Output verified, but some temporary files could not be removed: '..folder) end
-            elseif next(files) then warn('[SaveInstance] Temporary export data retained at '..folder..' because final output was not verified.')
+            elseif next(files) then warn('[SaveInstance] Temporary export data retained at '..folder..'; the next run will check and clean stale exporter data.')
             else pcall(delfolder,folder) end
         end
     end,'release snapshot storage')
     if disk then
         assert(type(readfile)=='function' and type(writefile)=='function' and type(appendfile)=='function' and type(isfile)=='function'
             and type(isfolder)=='function' and type(makefolder)=='function' and type(delfile)=='function' and type(delfolder)=='function',
-            'High quality requires readfile/writefile/appendfile/isfile/makefolder/delfile/delfolder. Select Low quality if unavailable.')
+            'High quality requires verified filesystem writes. Select Low quality if unavailable.')
         assert(not isfolder(folder),'Temporary directory already exists');makefolder(folder);ownsFolder=true
-        local path=folder..'/probe.txt';own(path);local expected=''
-        writefile(path,'')
-        for i=1,80 do local part=tostring(i)..' <>& é\n';appendfile(path,part);expected..=part;if i%8==0 then task.wait() end end
-        assert(readfile(path)==expected,'appendfile/readfile verification failed; High quality was not started')
-        delfile(path);files[path]=nil
+        writeVerified(folder..'/owner.json',SNAPSHOT_OWNER)
+        -- Test the actual shared-data extension and write size before moving the character.
+        local path=folder..'/probe.txt';local payload=string.rep(' <>& é\n',32768)
+        writeVerified(path,payload)
+        delfile(path);files[path]=nil;totalBytes-=#payload;digests[path]=nil
     end
     return store
 end
@@ -321,18 +428,22 @@ local function newStreamOutput(store,getPath,onComplete,markDelivered)
         if #data==0 then return end
         local path=getPath()
         if not opened then assert(not isfile(path),'Output already exists');writefile(path,'');opened=true end
-        appendfile(path,data);sizes[#sizes+1]=#data;bytes+=#data
-        chain=sha256(chain..data,true)
+        for offset=1,#data,131072 do
+            local part=data:sub(offset,offset+131071)
+            local ok,failure=pcall(appendfile,path,part)
+            assert(ok,string.format('Output append failed: %s (%d bytes written): %s',path,bytes,tostring(failure)))
+            sizes[#sizes+1]=#part;bytes+=#part;chain=sha256(chain..part)
+        end
     end
     local function flushShared()
         if #shared==0 then return end
         local data=table.concat(shared);table.clear(shared);sharedBytes=0
-        sharedPages[#sharedPages+1]=store:WriteAux('shared_'..(#sharedPages+1)..'.xml',data)
+        sharedPages[#sharedPages+1]=store:WriteAux('shared_'..(#sharedPages+1)..'.txt',data)
     end
     return function(data,event)
         if event=='shared' then
             shared[#shared+1]=data;sharedBytes+=#data
-            if store.disk and sharedBytes>=512*1024 then flushShared() end
+            if store.disk and sharedBytes>=131072 then flushShared() end
         elseif event=='shared-end' then
             if store.disk then
                 flushShared()
@@ -345,7 +456,7 @@ local function newStreamOutput(store,getPath,onComplete,markDelivered)
             assert(#actual==bytes,'Final output length differs from emitted bytes')
             local checked,offset='',1
             for index,length in ipairs(sizes) do
-                checked=sha256(checked..actual:sub(offset,offset+length-1),true);offset+=length
+                checked=sha256(checked..actual:sub(offset,offset+length-1));offset+=length
                 if index%8==0 then task.wait() end
             end
             assert(checked==chain,'Final output checksum verification failed')
@@ -432,6 +543,95 @@ local CAPTURE_REFERENCE_FIELDS = {
     ["Workspace"] = { "CurrentCamera" },
 }
 -- Incremental detached snapshots. Originals are never moved or edited.
+-- Fast, heuristic coverage: follow observed extents, then visit uncovered geometry.
+-- Empty space is not proof of a map boundary; this route always reports estimated coverage.
+local function newGeometryRoute(center, spacing, heightStep, streamRadius, minimumY, scan, number)
+    local radius=number('Radius',2,0,8,true)
+    local above=number('LayersAbove',16,0,32,true)*heightStep
+    local below=number('LayersBelow',1,0,32,true)*heightStep
+    local padding=number('EmptyProbes',2,1,3,true)
+    local floorY=math.max(center.Y-below,minimumY or -10000000)
+    local limits={X={center.X-radius*spacing,center.X+radius*spacing},Y={floorY,center.Y+above},Z={center.Z-radius*spacing,center.Z+radius*spacing}}
+    assert(center.Y>=floorY,'Scan center is below the configured safe visit height')
+    local bounds={X={center.X,center.X},Y={center.Y,center.Y},Z={center.Z,center.Z}}
+    local targets,segments={},{ {center,center} }
+    local route={Spacing=spacing,HeightStep=heightStep,Visited=0,Total=number('MaxStops',48,1,1000,true),StopReason='geometry bounds estimate'}
+    local last,started,axes,axisIndex,distance=center,false,nil,1,0
+    local reach=math.min(streamRadius,spacing,heightStep)*.8
+    local function inside(p)
+        return p.X>=limits.X[1] and p.X<=limits.X[2] and p.Y>=limits.Y[1] and p.Y<=limits.Y[2] and p.Z>=limits.Z[1] and p.Z<=limits.Z[2]
+    end
+    local function covered(p)
+        for _,segment in ipairs(segments) do
+            local a,b=segment[1],segment[2];local delta=b-a
+            local squared=delta:Dot(delta)
+            local fraction=squared>0 and math.clamp((p-a):Dot(delta)/squared,0,1) or 0
+            if (p-(a+delta*fraction)).Magnitude<=reach then return true end
+        end
+        return false
+    end
+    function route:Observe(part)
+        if not part:IsA('BasePart') or not part.Anchored then return end
+        local p,s,cf=part.Position,part.Size,part.CFrame
+        -- Rotated world extents, rather than treating Size.Y as the world height.
+        local right,up,look=cf.RightVector,cf.UpVector,cf.LookVector
+        for _,axis in ipairs({'X','Y','Z'}) do
+            local extent=(math.abs(right[axis])*s.X+math.abs(up[axis])*s.Y+math.abs(look[axis])*s.Z)*.5
+            local value=p[axis]
+            if value==value and extent==extent then
+                bounds[axis][1]=math.min(bounds[axis][1],value-extent)
+                bounds[axis][2]=math.max(bounds[axis][2],value+extent)
+            end
+        end
+        if inside(p) then
+            local key=math.floor(p.X/spacing)..':'..math.floor(p.Y/heightStep)..':'..math.floor(p.Z/spacing)
+            targets[key]=p
+        end
+    end
+    local function emit(p)
+        -- Next is called only after the preceding stop completed. Teleport scans must
+        -- only mark endpoints; a teleport has not visited the intervening corridor.
+        local swept=scan.VisitRegions==true and scan.MovementMode=='Smooth'
+        segments[#segments+1]={swept and last or p,p};last=p;route.Visited+=1
+        return p
+    end
+    function route:Next()
+        if not started then started=true;return emit(center) end
+        if not axes then
+            -- Towers first; each axis is swept once in each direction.
+            local order={'Y','X','Z'}
+            axes={}
+            for _,axis in ipairs(order) do
+                axes[#axes+1]={axis,1};axes[#axes+1]={axis,-1}
+            end
+        end
+        -- Finish each direction before changing direction. Bounds grow as new parts arrive.
+        while axisIndex<=#axes do
+            local axis,sign=unpack(axes[axisIndex])
+            local step=axis=='Y' and heightStep or spacing
+            distance+=step
+            local coordinate=center[axis]+sign*distance
+            local edge=bounds[axis][sign==1 and 2 or 1]
+            local beyond=sign*(coordinate-edge)>padding*step
+            local p=center+Vector3.new(axis=='X' and sign*distance or 0,axis=='Y' and sign*distance or 0,axis=='Z' and sign*distance or 0)
+            if beyond or not inside(p) then axisIndex+=1;distance=0
+            elseif not covered(p) then return emit(p) end
+        end
+        -- Off-axis islands that are already visible can expose further geometry when visited.
+        local best,key,distanceSquared
+        for id,p in pairs(targets) do
+            if covered(p) then targets[id]=nil
+            else
+                local delta=p-last;local d=delta:Dot(delta)
+                if not distanceSquared or d<distanceSquared or d==distanceSquared and id<key then best,key,distanceSquared=p,id,d end
+            end
+        end
+        if best then targets[key]=nil;return emit(best) end
+        return nil
+    end
+    return route
+end
+
 -- Plan requests inside a bounded search window; empty cells never establish a map edge.
 local function planStreamRequests(root, scan, center, number)
     local minimumVisitY
@@ -454,14 +654,14 @@ local function planStreamRequests(root, scan, center, number)
     local radiusOk, streamRadius = pcall(function() return root.StreamingMinRadius end)
     if not radiusOk or type(streamRadius) ~= "number" or streamRadius ~= streamRadius or streamRadius <= 0 then streamRadius = 128 end
     local spacing = number("Spacing", math.clamp(streamRadius, 32, 256), 32, 8192)
-    local heightStep = number("HeightStep", math.min(spacing, 96), 16, 8192)
+    local heightStep = number("HeightStep", scan.Mode=="Geometry" and spacing or math.min(spacing, 96), 16, 8192)
     if spacing > streamRadius or heightStep > streamRadius then
         warn("[SaveInstance] Request spacing exceeds the minimum streaming radius; gaps may remain between cells.")
     end
     local route = { Spacing = spacing, HeightStep = heightStep, Visited = 0 }
     local positions = scan.Positions
     local mode = scan.Mode or (scan.Bounds and "Bounds" or "Grid")
-    assert(mode == "Explore" or mode == "Bounds" or mode == "Grid", "StreamScan.Mode must be Explore, Bounds or Grid.")
+    assert(mode == "Explore" or mode == "Bounds" or mode == "Grid" or mode == "Geometry", "StreamScan.Mode must be Explore, Bounds, Grid or Geometry.")
     if positions ~= nil then
         assert(type(positions) == "table" and #positions > 0 and #positions <= 500, "StreamScan.Positions must contain 1..500 coordinates.")
         for _, position in ipairs(positions) do vector(position, "StreamScan.Positions entry"); visitHeight(position) end
@@ -470,6 +670,8 @@ local function planStreamRequests(root, scan, center, number)
             self.Visited += 1
             return positions[self.Visited]
         end
+    elseif mode == "Geometry" then
+        return newGeometryRoute(center,spacing,heightStep,streamRadius,minimumVisitY,scan,number)
     elseif mode == "Bounds" then
         assert(type(scan.Bounds) == "table", "Set StreamScan.Bounds = { Min = Vector3, Max = Vector3 }.")
         local low, high = vector(scan.Bounds.Min, "Bounds.Min"), vector(scan.Bounds.Max, "Bounds.Max")
@@ -646,6 +848,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         assert(type(value) == "number" and value >= minimum and value <= maximum and (not integer or value % 1 == 0), "Invalid StreamScan." .. name)
         return value
     end
+    local geometryOnly=scan.GeometryOnly==true
     local requestTimeout = number("RequestTimeout", 5, .25, 30)
     local minimumWait = number("MinimumWait", .5, 0, 10)
     local quietTime = number("QuietTime", 1, .1, 10)
@@ -693,10 +896,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         ColorMap=true, ColorMapContent=true, NormalMap=true, NormalMapContent=true,
         MetalnessMap=true, MetalnessMapContent=true, RoughnessMap=true, RoughnessMapContent=true,
         MeshId=true, MeshContent=true, MaterialVariant=true }
+    local geometryProperties={CFrame=true,Position=true,Orientation=true,Size=true,size=true,Anchored=true,
+        PivotOffset=true,ScaleFactor=true,MeshId=true,MeshContent=true,InitialSize=true,Name=true}
     local visualClasses = { SurfaceAppearance=true, Decal=true, Texture=true, SpecialMesh=true }
     local function localVisual(object)
         local part = object
         if not part:IsA("BasePart") then
+            if geometryOnly then return false end
             if not visualClasses[part.ClassName] then return false end
             local depth = 0
             repeat part=part.Parent; depth+=1 until not part or part:IsA("BasePart") or depth>=32
@@ -870,8 +1076,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             local connected, failure = pcall(function()
                 connect(object.Changed, function(property)
                     if not stopped and property ~= "Parent" then
+                        if geometryOnly and os.clock()-(entry.arrivedAt or 0)>.3 and not geometryProperties[property] then
+                            local reference=false
+                            for _,key in ipairs(referenceKeys[object.ClassName] or {}) do if key==property or (key=='Part0Internal' or key=='Part1Internal') and key:sub(1,5)==property then reference=true;break end end
+                            if not reference then return end
+                        end
                         dirty[object] = true
-                        if appearanceProperties[property] then
+                        if not geometryOnly and appearanceProperties[property] then
                             visualDirty[object]=true
                             pendingActivity[object] = pendingActivity[object] or false
                         end
@@ -882,7 +1093,9 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             end)
             if not connected then entry.watchFailure = tostring(failure) end
             local watched, signal = pcall(function() return object.AttributeChanged end)
-            if watched and signal then connect(signal, function() if not stopped then dirty[object] = true end end) end
+            if watched and signal then connect(signal, function()
+                if not stopped and (not geometryOnly or os.clock()-(entry.arrivedAt or 0)<=.3) then dirty[object] = true end
+            end) end
             entry.arrivedAt = os.clock()
             pendingActivity[object]=true
         end
@@ -933,6 +1146,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if object:IsA("BasePart") then result.Parts += 1 end
         end
         entry.copy = copy
+        if route.Observe then route:Observe(object) end
         retainReferences(object, entry)
         if snapshotBackend then
             entry.bytecode=nil;entry.readBytecode=copy.ReadBytecode
@@ -955,6 +1169,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         lastRefresh = now
         local pending = dirty; dirty = {}
         local n = 0
+        local sliceStarted=os.clock()
         for object in pairs(pending) do
             if visualOnly and (not visualDirty[object] or not localVisual(object)) then
                 dirty[object] = true
@@ -963,7 +1178,10 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             else
                 guardedCapture(object)
                 n += 1
-                if force and n % 250 == 0 then task.wait() end
+                if force and (n%64==0 or os.clock()-sliceStarted>=captureWorkBudget) then
+                    if snapshotBackend then snapshotBackend:Pump(false) end
+                    task.wait();sliceStarted=os.clock()
+                end
             end
         end
         assert(not fatal, fatal)
@@ -984,10 +1202,14 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         local entry = records[object]
         if entry then entry.removed=true; dirty[object]=nil end
     end)
+    local sliceStarted=os.clock()
     for index, object in ipairs(root:GetDescendants()) do
         if limitReached then break end
         if not records[object] then guardedCapture(object) end
-        if index % 250 == 0 then flush(); task.wait() end
+        if index%64==0 or os.clock()-sliceStarted>=captureWorkBudget then
+            if snapshotBackend then snapshotBackend:Pump(false) end
+            task.wait();sliceStarted=os.clock()
+        end
         assert(not fatal, fatal)
     end
     if beforeRequests and not limitReached then beforeRequests() end
@@ -1009,7 +1231,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if os.clock()-began>=maxDuration then reason="time budget"; break end
         if not validVisit() then reason="character changed"; break end
         local position = route:Next(gainedParts)
-        if not position then reason="search window visited"; break end
+        if not position then reason=route.StopReason or "search window visited"; break end
         assert(typeof(position)=="Vector3" and position.Magnitude<20000000,"Invalid requested world position.")
         local request = not visitor or not lastRequested or (position-lastRequested).Magnitude>=requestDistance
         if request and result.Requests>=maxRequests then reason="request budget"; break end
@@ -1025,6 +1247,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             end)
         end
         local function tick()
+            if snapshotBackend then snapshotBackend:Pump(false) end
             activityTick()
             if request and not done and os.clock()>=deadline then
                 if worker then pcall(task.cancel,worker); worker=nil end
@@ -1062,11 +1285,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         result.Stops+=1
         local settleStart=os.clock()
         repeat
-            task.wait(.05); activityTick(); flush()
+            task.wait(.05)
+            if snapshotBackend then snapshotBackend:Pump(false) end
+            activityTick();flush()
         until limitReached or not validVisit() or os.clock()-began>=maxDuration or os.clock()-settleStart>=maximumWait
             or os.clock()-settleStart>=minimumWait and os.clock()-lastArrival>=quietTime
-        -- Capture late asset assignments before movement releases or reuses the local geometry.
-        flush("visual")
+        -- High quality refreshes late appearance assignments. Low only waits for geometry.
+        if not geometryOnly then flush("visual") end
         result.SettleSeconds+=os.clock()-settleStart
         local busy=os.clock()-lastArrival<quietTime and os.clock()-settleStart>=maximumWait
         if busy then result.BusyStops+=1 end
@@ -1077,7 +1302,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if limitReached then reason="instance budget"; break end
         if visitStopped then reason="character changed"; break end
         if os.clock()-began>=maxDuration then reason="time budget"; break end
-        if result.Stops==route.Total then reason="search window visited" end
+        if result.Stops==route.Total and not route.StopReason then reason="search window visited" end
     end
     -- Capacity exhaustion freezes the last valid copies; structural/copy failures remain fatal.
     if not limitReached then flush(true) end
@@ -1088,6 +1313,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     result.MaxInstances=maxInstances
     disconnect()
     if visitor then visitor:Restore() end
+    if snapshotBackend then snapshotBackend:Flush() end
     log(string.format("Coverage scan stopped: %s; %d/%s stops, %d/%d requests, %.1fs. Phase times: travel %.1fs, extra request wait %.1fs, settling %.1fs. Capture work %.1fs overlaps those phases; %d stops still changing.",
         reason,result.Stops,tostring(route.Total),result.Requests,maxRequests,os.clock()-began,
         result.TravelSeconds,result.RequestWaitSeconds,result.SettleSeconds,result.CaptureSeconds,result.BusyStops))
@@ -1279,6 +1505,8 @@ local function exportWithPolicy(input, registerRestore)
             if gui.Name:sub(1, 5) == "_DPP_" then ignoreInstance(gui) end
         end
     end
+    -- Runtime-only engine helpers cannot be recreated or imported as model instances.
+    ignore.TouchTransmitter=true;ignore.Status=true
     options.IgnoreList = ignore
     local exporter
     if decompiler then exporter = exporters[decompiler] else exporter = defaultExporter end
@@ -1322,7 +1550,19 @@ local function exportWithPolicy(input, registerRestore)
     if quality then
         local sessionOptions=table.clone(options)
         sessionOptions.SnapshotSession=true;sessionOptions.SnapshotQuality=quality
-        sessionOptions.SnapshotDigest=function(value) return sha256(value,true) end
+        -- Repeated meshes often carry identical shared binary data. Bound this hash cache
+        -- by bytes; it shares hashes only and never merges distinct map objects.
+        local digestCache,digestBytes={},0
+        registerRestore(function() table.clear(digestCache) end,'release snapshot hashes')
+        sessionOptions.SnapshotDigest=function(value)
+            local cached=digestCache[value];if cached then return cached end
+            local digest=sha256(value)
+            if #value<=262144 then
+                if digestBytes+#value>2097152 then table.clear(digestCache);digestBytes=0 end
+                digestCache[value]=digest;digestBytes+=#value
+            end
+            return digest
+        end
         sessionOptions.Callback=function() end;sessionOptions.ShowStatus=false;sessionOptions.Decompile=false
         sessionOptions.FilePath='snapshot_initialization_'..game:GetService('HttpService'):GenerateGUID(false)..'.rbxlx'
         local codec=exporter(sessionOptions)
@@ -1330,7 +1570,7 @@ local function exportWithPolicy(input, registerRestore)
         snapshotStore=newSnapshotStore(codec,quality,registerRestore,function() return delivered end)
         if type(appendfile)=='function' and type(readfile)=='function' and type(isfile)=='function' then
             options.ChunkSink=newStreamOutput(snapshotStore,function() return filePath end,outputComplete,function() delivered=true end)
-            options.SaveCacheInterval=2000
+            options.SaveCacheInterval=64
         elseif quality=='High' then error('High quality requires verified streaming file writes.') end
     end
     if not streamScan and maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
@@ -1389,10 +1629,21 @@ end
 
 return function(options)
     assert(not busy, "Another SaveInstance export is still running.")
+    local environment=type(getgenv)=='function' and getgenv() or _G
+    local prior=environment.__WorldExportSession
+    if type(prior)=='table' and prior.Active then
+        local alive=type(prior.Thread)~='thread' or coroutine.status(prior.Thread)~='dead'
+        assert(not alive,'Another world export is still running. Stop it before starting another.')
+    end
+    local session={Active=true,Thread=coroutine.running()}
+    pcall(function() environment.__WorldExportSession=session end)
     busy = true
     local cleanups = {}
-    local ok, result = pcall(exportWithPolicy, options, function(cleanup, label)
-        cleanups[#cleanups + 1] = { cleanup, label or "restore graphics quality" }
+    local ok, result = pcall(function()
+        cleanupStaleExportFiles()
+        return exportWithPolicy(options,function(cleanup,label)
+            cleanups[#cleanups+1]={cleanup,label or 'restore graphics quality'}
+        end)
     end)
     for index = #cleanups, 1, -1 do
         local cleaned, failure = pcall(cleanups[index][1])
@@ -1400,7 +1651,8 @@ return function(options)
             warn("[SaveInstance] Could not " .. cleanups[index][2] .. ": " .. tostring(failure))
         end
     end
-    busy = false
+    busy = false;session.Active=false
+    pcall(function() if environment.__WorldExportSession==session then environment.__WorldExportSession=nil end end)
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true }
