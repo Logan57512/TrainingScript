@@ -66,7 +66,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -83,6 +83,53 @@ local function resolveTarget(path)
     return target, resolvedPath
 end
 
+local function chooseQuality()
+    local player=game:GetService('Players').LocalPlayer
+    assert(player,'Quality selection requires a LocalPlayer.')
+    local parent=player:WaitForChild('PlayerGui')
+    assert(not parent:FindFirstChild('_WorldExportQuality'),'An export quality chooser is already open.')
+    local gui=Instance.new('ScreenGui');gui.Name='_WorldExportQuality';gui.ResetOnSpawn=false;gui.DisplayOrder=1000
+    local panel=Instance.new('Frame');panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5)
+    panel.Size=UDim2.fromScale(.82,.56);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
+    local constraint=Instance.new('UISizeConstraint');constraint.MaxSize=Vector2.new(620,390);constraint.MinSize=Vector2.new(280,260);constraint.Parent=panel
+    local corner=Instance.new('UICorner');corner.CornerRadius=UDim.new(0,14);corner.Parent=panel
+    local function label(text,y,height,size)
+        local item=Instance.new('TextLabel');item.BackgroundTransparency=1;item.Text=text;item.TextWrapped=true
+        item.TextColor3=Color3.fromRGB(235,238,245);item.Font=Enum.Font.Gotham;item.TextSize=size
+        item.Position=UDim2.fromScale(.06,y);item.Size=UDim2.fromScale(.88,height);item.Parent=panel
+        return item
+    end
+    label('Export quality',.05,.12,24)
+    label('High: preserves captured properties. Uses verified temporary storage.\nLow: faster, simpler textures. Keeps part geometry and colors.',.20,.24,16)
+    local event=Instance.new('BindableEvent');local selected,finished
+    local function button(text,x,color,value)
+        local item=Instance.new('TextButton');item.Text=text;item.TextSize=18;item.Font=Enum.Font.GothamMedium
+        item.TextColor3=Color3.new(1,1,1);item.BackgroundColor3=color;item.Position=UDim2.fromScale(x,.53)
+        item.Size=UDim2.fromScale(.42,.18);item.Parent=panel
+        local round=Instance.new('UICorner');round.CornerRadius=UDim.new(0,9);round.Parent=item
+        item.Activated:Connect(function() if not finished then finished=true;selected=value;event:Fire() end end)
+    end
+    button('High quality',.06,Color3.fromRGB(56,98,189),'High')
+    button('Low quality',.52,Color3.fromRGB(57,128,104),'Low')
+    local cancel=Instance.new('TextButton');cancel.BackgroundTransparency=1;cancel.Text='Cancel';cancel.TextSize=16
+    cancel.TextColor3=Color3.fromRGB(185,190,203);cancel.Position=UDim2.fromScale(.3,.78);cancel.Size=UDim2.fromScale(.4,.12);cancel.Parent=panel
+    cancel.Activated:Connect(function() if not finished then finished=true;event:Fire() end end)
+    gui.Parent=parent
+    if not finished then event.Event:Wait() end
+    gui:Destroy();event:Destroy()
+    return selected
+end
+
+local selectedQuality=EXPORT_WHOLE_PLACE and chooseQuality() or nil
+if EXPORT_WHOLE_PLACE and not selectedQuality then return end
+if selectedQuality then
+    STREAM_SCAN.MaxInstances=selectedQuality=="High" and 250000 or 150000
+    STREAM_SCAN.RefreshInterval=selectedQuality=="High" and 2 or .75
+    if selectedQuality=="Low" then
+        STREAM_SCAN.MovementSpeed=128;STREAM_SCAN.MinimumWait=.15;STREAM_SCAN.QuietTime=.25;STREAM_SCAN.MaximumWait=1.5
+        MAXIMIZE_GRAPHICS_QUALITY=false
+    end
+end
 local http = game:GetService("HttpService")
 local function exportTarget(export, target)
     local suffix = os.date("%Y%m%d_%H%M%S") .. "_" .. http:GenerateGUID(false):sub(1, 8)
@@ -94,6 +141,11 @@ local function exportTarget(export, target)
 
     export({
         Object = target,
+        Quality = selectedQuality,
+        OnOutputComplete = function(status)
+            modelPath=status.FilePath;completed=true
+            log(string.format("Wrote %s (%d bytes); checksum read-back passed.",modelPath,status.Bytes))
+        end,
         FilePath = modelPath,
         StreamScan = EXPORT_WHOLE_PLACE and REQUEST_REGIONS and STREAM_SCAN or false,
         MaximizeGraphicsQuality = EXPORT_WHOLE_PLACE and MAXIMIZE_GRAPHICS_QUALITY,

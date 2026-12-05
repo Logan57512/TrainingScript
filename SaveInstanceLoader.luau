@@ -1,12 +1,12 @@
 -- Shared SaveInstance policy and verified USSI loader for Dex and ExportWorld.
 -- Consumers trust this file on the repository's main branch. USSI bytes are pinned here.
 -- UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
-local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/6969e57ce44358c4d7c8d66d90660c0d4c2df9eb/UniversalSynSaveInstance.luau"
-local LIBRARY_SHA256 = "0b6f49dfb7101aed8bc91fd5884151d85c172f6e09c8df0dba621e89f1fd2f30"
+local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/cfd82f9c277058863f4316143ce0db99fc9eed12/UniversalSynSaveInstance.luau"
+local LIBRARY_SHA256 = "113c2b7f674204514d7ec2a110c78b9579701aaba74827b22266379d628c3d85"
 local function log(message) print("[SaveInstance] " .. message) end
 
 -- SHA-256 for verifying the module before compilation or execution.
-local function sha256(message)
+local function sha256(message, noYield)
     local bit = bit32
     local band, bxor, bnot = bit.band, bit.bxor, bit.bnot
     local rshift, rrotate = bit.rshift, bit.rrotate
@@ -59,7 +59,7 @@ local function sha256(message)
         for index = 1, 8 do
             state[index] = (state[index] + nextState[index]) % modulus
         end
-        if task and blockStart % 16384 == 1 then
+        if not noYield and task and blockStart % 16384 == 1 then
             task.wait()
         end
     end
@@ -167,6 +167,193 @@ local function maximizeGraphicsQuality(waitSeconds, registerRestore)
     end
     log("Temporarily set graphics quality to level 10; waiting " .. waitSeconds .. " seconds for streaming.")
     if waitSeconds > 0 then task.wait(waitSeconds) end
+end
+
+-- Owns only a unique temporary directory and detached, short-lived native copies.
+local function newSnapshotStore(codec, quality, registerCleanup, delivered)
+    local http=game:GetService('HttpService')
+    local disk=quality=='High'
+    local folder='WorldExportTmp_'..http:GenerateGUID(false):gsub('%W','')
+    local files,pages,pending,digests={},{},{},{}
+    local pendingBytes,sequence,totalBytes=0,0,0
+    local ownsFolder=false
+    local cache,cacheOrder={},{}
+    local store={disk=disk,folder=folder,rows={},written=0}
+    local function own(path) files[path]=true;return path end
+    local function writeVerified(path,data)
+        assert(not isfile(path),'Temporary path already exists')
+        writefile(own(path),data)
+        assert(readfile(path)==data,'Temporary snapshot read-back failed: '..path)
+        digests[path]=sha256(data,true)
+        totalBytes+=#data
+        assert(totalBytes<=1024*1024*1024,'Temporary snapshot storage exceeded 1 GB; verified data is retained at '..folder)
+    end
+    function store:ReadAux(path)
+        local value=readfile(path)
+        assert(digests[path] and sha256(value,true)==digests[path],'Snapshot checksum failed: '..path)
+        return value
+    end
+    function store:Flush()
+        if #pending==0 then return end
+        sequence+=1
+        local path=folder..'/page_'..sequence..'.json'
+        local encoded={}
+        for i,item in ipairs(pending) do encoded[i]=item.encoded end
+        local payload='['..table.concat(encoded,',')..']'
+        writeVerified(path,payload)
+        local page={path=path,refs=0,bytes=#payload}
+        pages[#pages+1]=page
+        for i,item in ipairs(pending) do
+            local row=item.row
+            row.pending=nil;row.page=page;row.slot=i
+            if not row.dead then page.refs+=1 end
+            item.native:Destroy()
+        end
+        table.clear(pending);pendingBytes=0;self.written+=1
+        -- These pages contain no current or archived snapshots; replacements are verified first.
+        for _,old in ipairs(pages) do
+            if old.refs==0 and files[old.path] then
+                local removed=pcall(delfile,old.path)
+                if removed then files[old.path]=nil;digests[old.path]=nil;totalBytes-=old.bytes end
+            end
+        end
+    end
+    function store:Read(row)
+        if row.pending then return row.pending end
+        if not disk then return row.data end
+        local page=cache[row.page]
+        if not page then
+            page=http:JSONDecode(self:ReadAux(row.page.path));cache[row.page]=page;cacheOrder[#cacheOrder+1]=row.page
+            if #cacheOrder>8 then cache[table.remove(cacheOrder,1)]=nil end
+        end
+        local data=page[row.slot]
+        assert(type(data)=='table' and data.Version==1,'Snapshot page is corrupt')
+        return data
+    end
+    function store:Release(row)
+        if row.dead then return end
+        row.dead=true;row.data=nil;self.rows[row.id]=nil
+        if row.page then row.page.refs-=1 end
+    end
+    function store:Capture(native,original,prior,bytecode)
+        local ok,data,attributes=pcall(codec.Capture,native,original,bytecode)
+        if not ok then native:Destroy();error(data,0) end
+        local encodedOk,encoded=pcall(http.JSONEncode,http,data)
+        if not encodedOk then native:Destroy();error(encoded,0) end
+        local digest=sha256(encoded,true)
+        if prior and prior.__snapshot and prior.digest==digest then native:Destroy();return prior end
+        local row={__snapshot=true,digest=digest,ClassName=data.ClassName,Name=data.Name,Parent=nil,
+            Archivable=true,LinkedSource='',AttributeReferences=attributes}
+        -- IDs never depend on array length after older rows are released.
+        self.nextId=(self.nextId or 0)+1;row.id=self.nextId;self.rows[row.id]=row
+        if original:IsA('BasePart') then row.CFrame=native.CFrame;row.Position=native.Position;row.Size=native.Size;row.Anchored=native.Anchored end
+        pcall(function() row.RunContext=native.RunContext end)
+        pcall(function() row.LinkedSource=native.LinkedSource end)
+        local fullName=original:GetFullName()
+        function row:GetFullName() return fullName end
+        function row:IsA(class)
+            return class==self.ClassName or class=='Instance' or class=='BasePart' and self.CFrame~=nil
+                or class=='LuaSourceContainer' and (self.ClassName=='Script' or self.ClassName=='LocalScript' or self.ClassName=='ModuleScript')
+        end
+        function row:Destroy() store:Release(self) end
+        function row:GetAttributes() return {} end
+        row.Read=function() return self:Read(row) end
+        row.ReadBytecode=function() return codec.DecodeBytecode(self:Read(row)) end
+        if disk then
+            row.pending=data
+            pending[#pending+1]={row=row,encoded=encoded,native=native};pendingBytes+=#encoded
+            if #pending>=64 or pendingBytes>=512*1024 then self:Flush() end
+        else row.data=data;native:Destroy() end
+        return row
+    end
+    function store:Manifest(capture)
+        self:Flush();self:ClearReadCache()
+        if not disk then return end
+        local ids={};for original,row in pairs(capture.Aliases) do ids[original]=type(row)=='table' and row.id or nil end
+        for row in pairs(capture.OriginalByClone) do ids[row]=type(row)=='table' and row.id or nil end
+        local manifest={Version=1,Partial=capture.Partial,Reason=capture.StopReason,Nodes={},Roots={}}
+        for _,child in ipairs(capture.Overrides[capture.Root].__Children) do if type(child)=='table' and child.id then manifest.Roots[#manifest.Roots+1]=child.id end end
+        for row,entry in pairs(capture.OriginalByClone) do
+            if type(row)=='table' and row.__snapshot then
+                local refs={};for name,target in pairs(capture.Overrides[row].Properties) do refs[name]=ids[target] end
+                local children={};for _,child in ipairs(capture.Overrides[row].__Children) do if type(child)=='table' and child.id then children[#children+1]=child.id end end
+                manifest.Nodes[#manifest.Nodes+1]={Id=row.id,ClassName=row.ClassName,Name=row.Name,Page=row.page.path,Slot=row.slot,Children=children,References=refs}
+            end
+        end
+        writeVerified(folder..'/manifest.json',http:JSONEncode(manifest))
+    end
+    function store:WriteAux(name,data) local path=folder..'/'..name;writeVerified(path,data);return path end
+    function store:ClearReadCache() table.clear(cache);table.clear(cacheOrder) end
+    registerCleanup(function()
+        for _,item in ipairs(pending) do pcall(function() item.native:Destroy() end) end
+        codec.Close()
+        if disk and ownsFolder then
+            if delivered() then
+                local leftovers=false
+                for path in pairs(files) do
+                    local removed=pcall(delfile,path)
+                    if not removed then leftovers=true end
+                end
+                local removed=pcall(delfolder,folder)
+                if leftovers or not removed then warn('[SaveInstance] Output verified, but some temporary files could not be removed: '..folder) end
+            elseif next(files) then warn('[SaveInstance] Temporary export data retained at '..folder..' because final output was not verified.')
+            else pcall(delfolder,folder) end
+        end
+    end,'release snapshot storage')
+    if disk then
+        assert(type(readfile)=='function' and type(writefile)=='function' and type(appendfile)=='function' and type(isfile)=='function'
+            and type(isfolder)=='function' and type(makefolder)=='function' and type(delfile)=='function' and type(delfolder)=='function',
+            'High quality requires readfile/writefile/appendfile/isfile/makefolder/delfile/delfolder. Select Low quality if unavailable.')
+        assert(not isfolder(folder),'Temporary directory already exists');makefolder(folder);ownsFolder=true
+        local path=folder..'/probe.txt';own(path);local expected=''
+        writefile(path,'')
+        for i=1,80 do local part=tostring(i)..' <>& é\n';appendfile(path,part);expected..=part;if i%8==0 then task.wait() end end
+        assert(readfile(path)==expected,'appendfile/readfile verification failed; High quality was not started')
+        delfile(path);files[path]=nil
+    end
+    return store
+end
+
+local function newStreamOutput(store,getPath,onComplete,markDelivered)
+    local sizes,shared,sharedPages={},{},{}
+    local bytes,sharedBytes,chain,opened=0,0,'',false
+    local function append(data)
+        if #data==0 then return end
+        local path=getPath()
+        if not opened then assert(not isfile(path),'Output already exists');writefile(path,'');opened=true end
+        appendfile(path,data);sizes[#sizes+1]=#data;bytes+=#data
+        chain=sha256(chain..data,true)
+    end
+    local function flushShared()
+        if #shared==0 then return end
+        local data=table.concat(shared);table.clear(shared);sharedBytes=0
+        sharedPages[#sharedPages+1]=store:WriteAux('shared_'..(#sharedPages+1)..'.xml',data)
+    end
+    return function(data,event)
+        if event=='shared' then
+            shared[#shared+1]=data;sharedBytes+=#data
+            if store.disk and sharedBytes>=512*1024 then flushShared() end
+        elseif event=='shared-end' then
+            if store.disk then
+                flushShared()
+                for _,path in ipairs(sharedPages) do append(store:ReadAux(path)) end
+            else for _,xml in ipairs(shared) do append(xml) end end
+            table.clear(shared)
+        elseif event=='complete' then
+            store:ClearReadCache()
+            local actual=readfile(getPath())
+            assert(#actual==bytes,'Final output length differs from emitted bytes')
+            local checked,offset='',1
+            for index,length in ipairs(sizes) do
+                checked=sha256(checked..actual:sub(offset,offset+length-1),true);offset+=length
+                if index%8==0 then task.wait() end
+            end
+            assert(checked==chain,'Final output checksum verification failed')
+            actual=nil
+            if onComplete then onComplete({FilePath=getPath(),Bytes=bytes,Verified=true}) end
+            markDelivered()
+        else append(data) end
+    end
 end
 
 -- Serialized instance-reference fields from the same bundled full API snapshot as USSI.
@@ -449,7 +636,7 @@ local function createRegionVisitor(player, enabled, registerCleanup)
     return visitor
 end
 
-local function collectStreamedWorld(root, players, scan, options, registerCleanup, beforeRequests)
+local function collectStreamedWorld(root, players, scan, options, registerCleanup, beforeRequests, snapshotBackend)
     assert(type(Instance.fromExisting) == "function", "Region capture requires Instance.fromExisting.")
     local player = players.LocalPlayer
     assert(player and type(player.RequestStreamAroundAsync) == "function", "Region requests require a LocalPlayer with RequestStreamAroundAsync.")
@@ -491,7 +678,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     local referenceKeys, archived, archivedByOriginal = {}, {}, {}
     local preserveReused = scan.PreserveReusedParts == true
     assert(scan.VisitRegions == nil or type(scan.VisitRegions) == "boolean", "VisitRegions must be a boolean.")
-    local result = { Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
+    local result = { Root=root, Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
         Captured = 0, Parts = 0, ArchivedParts = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0,
         Stops = 0, BusyStops = 0, CaptureSeconds = 0, TravelSeconds = 0, RequestWaitSeconds = 0, SettleSeconds = 0, ReclaimedPlacements = 0 }
     local excluded, failedClasses = {}, {}
@@ -624,7 +811,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
                 local current = records[node]
                 if current and current.copy and not current.live then
                     batch[#batch+1] = { original=node, copy=current.copy, parent=current.parent,
-                        references=table.clone(current.references or {}), bytecode=current.bytecode }
+                        references=table.clone(current.references or {}), bytecode=current.bytecode, readBytecode=current.readBytecode }
                     aliases[node] = current.copy
                 end
             end
@@ -714,26 +901,43 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             entry.copy = object; entry.live = true
             return
         end
-        local copied, copy = pcall(Instance.fromExisting, object)
+        local bytecode=entry.bytecode
+        if options.Decompile and object:IsA('LuaSourceContainer') and type(getscriptbytecode)=='function' then
+            local got,value=pcall(getscriptbytecode,object)
+            if got and type(value)=='string' and #value>0 then bytecode=value end
+        end
+        local backendFailure=false
+        local copied, copy = pcall(function()
+            local native=Instance.fromExisting(object)
+            if snapshotBackend then
+                local encoded,value=pcall(snapshotBackend.Capture,snapshotBackend,native,object,entry.copy,bytecode)
+                if not encoded then backendFailure=true;error(value,0) end
+                return value
+            end
+            return native
+        end)
         if not copied or not copy then
             result.CopyFailures += 1
             if not failedClasses[object.ClassName] then
                 failedClasses[object.ClassName] = true
                 warn("[SaveInstance] Could not capture " .. object.ClassName .. ": " .. tostring(copy))
             end
-            if object:IsA("BasePart") then fatal = "A BasePart could not be retained; stopping to avoid a misleading geometry export." end
+            if backendFailure then fatal="Snapshot storage failed: "..tostring(copy)
+            elseif object:IsA("BasePart") then fatal = "A BasePart could not be retained; stopping to avoid a misleading geometry export." end
             return
         end
-        if entry.copy then entry.copy:Destroy(); result.Refreshed += 1 else
+        if entry.copy then
+            if entry.copy~=copy then entry.copy:Destroy();result.Refreshed+=1 end
+        else
             result.Captured += 1
             if object:IsA("BasePart") then result.Parts += 1 end
         end
         entry.copy = copy
         retainReferences(object, entry)
-        if options.Decompile and object:IsA("LuaSourceContainer") and type(getscriptbytecode) == "function" then
-            local got, bytes = pcall(getscriptbytecode, object)
-            if got and type(bytes) == "string" and #bytes > 0 then entry.bytecode = bytes end
-        end
+        if snapshotBackend then
+            entry.bytecode=nil;entry.readBytecode=copy.ReadBytecode
+            for name,target in pairs(copy.AttributeReferences or {}) do entry.references[name]=target end
+        else entry.bytecode=bytecode end
         dirty[object] = nil
         visualDirty[object] = nil
     end
@@ -894,7 +1098,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if entry.copy then
             result.Aliases[entry.original] = entry.copy
             result.OriginalByClone[entry.copy] = entry
-            result.Overrides[entry.copy] = { __Children = {}, Properties = entry.references }
+            local properties=table.clone(entry.references or {})
+            local encoded=type(entry.copy)=='table' and entry.copy.__snapshot
+            if encoded then properties.Name=entry.copy.Name end
+            result.Overrides[entry.copy] = { __Children = {}, Properties = properties,
+                __Virtual=encoded and entry.copy.ClassName or nil,
+                __ClassName=encoded and entry.copy.ClassName or nil,
+                __Snapshot=encoded and entry.copy.Read or nil }
         end
     end
     for _, entry in ipairs(order) do
@@ -909,7 +1119,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         local duplicate = active and active.copy and samePlacement(saved.group.root, active.copy)
         if not duplicate then
             result.OriginalByClone[saved.copy] = saved
-            result.Overrides[saved.copy] = { __Children = {}, Properties = saved.references }
+            local properties=table.clone(saved.references or {})
+            local encoded=type(saved.copy)=='table' and saved.copy.__snapshot
+            if encoded then properties.Name=saved.copy.Name end
+            result.Overrides[saved.copy] = { __Children = {}, Properties = properties,
+                __Virtual=encoded and saved.copy.ClassName or nil,
+                __ClassName=encoded and saved.copy.ClassName or nil,
+                __Snapshot=encoded and saved.copy.Read or nil }
         end
     end
     for _, saved in ipairs(archived) do
@@ -946,6 +1162,12 @@ end
 local function exportWithPolicy(input, registerRestore)
     assert(type(input) == "table", "SaveInstance options must be a table.")
     local options = table.clone(input)
+    local quality=options.Quality
+    assert(quality==nil or quality=='High' or quality=='Low','Quality must be High or Low')
+    assert(not quality or not options.Binary,'Quality profiles currently support XML exports only')
+    options.Quality=nil
+    local outputComplete=options.OnOutputComplete;options.OnOutputComplete=nil
+    assert(outputComplete==nil or type(outputComplete)=='function','OnOutputComplete must be a function')
     local captureStatus = options.OnCaptureStatus
     assert(captureStatus == nil or type(captureStatus)=="function", "OnCaptureStatus must be a function.")
     options.OnCaptureStatus = nil
@@ -987,8 +1209,9 @@ local function exportWithPolicy(input, registerRestore)
         decompiler = function(script)
             local entry = capture and capture.OriginalByClone[script]
             local source, info
-            if entry and entry.bytecode and backendName == "Local" and localBackend then
-                source, info = localBackend.decompileBytecode(entry.bytecode)
+            local bytecode=entry and (entry.readBytecode and entry.readBytecode() or entry.bytecode)
+            if bytecode and backendName == "Local" and localBackend then
+                source, info = localBackend.decompileBytecode(bytecode)
             else
                 source, info = selected(entry and entry.original or script)
             end
@@ -1095,6 +1318,21 @@ local function exportWithPolicy(input, registerRestore)
         end)
         if not ok then callbackFailure = tostring(failure); error(callbackFailure, 0) end
     end
+    local snapshotStore
+    if quality then
+        local sessionOptions=table.clone(options)
+        sessionOptions.SnapshotSession=true;sessionOptions.SnapshotQuality=quality
+        sessionOptions.SnapshotDigest=function(value) return sha256(value,true) end
+        sessionOptions.Callback=function() end;sessionOptions.ShowStatus=false;sessionOptions.Decompile=false
+        sessionOptions.FilePath='snapshot_initialization_'..game:GetService('HttpService'):GenerateGUID(false)..'.rbxlx'
+        local codec=exporter(sessionOptions)
+        assert(type(codec)=='table' and type(codec.Capture)=='function','Update the verified USSI snapshot codec')
+        snapshotStore=newSnapshotStore(codec,quality,registerRestore,function() return delivered end)
+        if type(appendfile)=='function' and type(readfile)=='function' and type(isfile)=='function' then
+            options.ChunkSink=newStreamOutput(snapshotStore,function() return filePath end,outputComplete,function() delivered=true end)
+            options.SaveCacheInterval=2000
+        elseif quality=='High' then error('High quality requires verified streaming file writes.') end
+    end
     if not streamScan and maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
     if wholePlace then
         local workspace = game:GetService("Workspace")
@@ -1112,7 +1350,7 @@ local function exportWithPolicy(input, registerRestore)
         if workspace.StreamingEnabled or streamScan.VisitRegions == true then
             capture = collectStreamedWorld(workspace, game:GetService("Players"), streamScan, options, registerRestore, function()
                 if maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
-            end)
+            end,snapshotStore)
             options.InstanceOverrides = capture.Overrides
             options.ReferenceAliases = capture.Aliases
         else
@@ -1120,6 +1358,7 @@ local function exportWithPolicy(input, registerRestore)
             log("Streaming is disabled; region requests are unnecessary. Exporting the loaded world.")
         end
     end
+    if snapshotStore and capture then snapshotStore:Manifest(capture) end
     if capture and capture.Partial and type(filePath)=="string" then
         local stem,extension=filePath:match("^(.*)(%.rbx[lm]x?)$")
         if stem then
@@ -1164,4 +1403,4 @@ return function(options)
     busy = false
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true }
