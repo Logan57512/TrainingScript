@@ -493,14 +493,14 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     assert(scan.VisitRegions == nil or type(scan.VisitRegions) == "boolean", "VisitRegions must be a boolean.")
     local result = { Overrides = {}, Aliases = {}, OriginalByClone = {}, Entries = records,
         Captured = 0, Parts = 0, ArchivedParts = 0, Refreshed = 0, Requests = 0, RequestFailures = 0, CopyFailures = 0,
-        Stops = 0, BusyStops = 0, CaptureSeconds = 0, TravelSeconds = 0, RequestWaitSeconds = 0, SettleSeconds = 0 }
+        Stops = 0, BusyStops = 0, CaptureSeconds = 0, TravelSeconds = 0, RequestWaitSeconds = 0, SettleSeconds = 0, ReclaimedPlacements = 0 }
     local excluded, failedClasses = {}, {}
     local ignore = options.IgnoreList or {}
     local classIgnore = {}
     for key, value in pairs(ignore) do
         if type(key) == "number" then classIgnore[value] = true else classIgnore[key] = value end
     end
-    local fatal, worker, stopped = nil, nil, false
+    local fatal, worker, stopped, limitReached = nil, nil, false, false
     local began, lastArrival = os.clock(), os.clock()
     local appearanceProperties = { TextureID=true, TextureContent=true, TextureId=true, Texture=true,
         ColorMap=true, ColorMapContent=true, NormalMap=true, NormalMapContent=true,
@@ -535,6 +535,15 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
         table.clear(connections)
         if worker then pcall(task.cancel, worker); worker = nil end
+    end
+    local function stopAtInstanceLimit()
+        if limitReached then return end
+        limitReached = true
+        result.Partial = true
+        result.StopReason = "instance budget"
+        disconnect()
+        warn(string.format("[SaveInstance] Capture reached MaxInstances (%d). Stopping movement and saving the retained partial snapshot (%d original records, %d archived records).",
+            maxInstances,#order,#archived))
     end
     registerCleanup(function()
         disconnect()
@@ -594,36 +603,63 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     end
     local function archivePlacement(object, entry)
         local groups = archivedByOriginal[object] or {}
-        for _, group in ipairs(groups) do if samePlacement(group.root, entry.copy) then return end end
+        local oldSaved, returned
+        for _, group in ipairs(groups) do
+            if samePlacement(group.root, entry.copy) then oldSaved=true end
+            if samePlacement(group.root, object) then returned=group end
+        end
         local nodes, aliases, batch = {}, {}, {}
-        local function retainedSubtree(node)
-            nodes[#nodes+1] = node
-            local current = records[node]
-            if current then
-                for child in pairs(current.children or {}) do
-                    if records[child] and records[child].parent==node then retainedSubtree(child) end
+        if not oldSaved then
+            local function retainedSubtree(node)
+                nodes[#nodes+1] = node
+                local current = records[node]
+                if current then
+                    for child in pairs(current.children or {}) do
+                        if records[child] and records[child].parent==node then retainedSubtree(child) end
+                    end
+                end
+            end
+            retainedSubtree(object)
+            for _, node in ipairs(nodes) do
+                local current = records[node]
+                if current and current.copy and not current.live then
+                    batch[#batch+1] = { original=node, copy=current.copy, parent=current.parent,
+                        references=table.clone(current.references or {}), bytecode=current.bytecode }
+                    aliases[node] = current.copy
                 end
             end
         end
-        retainedSubtree(object)
-        for _, node in ipairs(nodes) do
-            local current = records[node]
-            if current and current.copy and not current.live then
-                batch[#batch+1] = { original=node, copy=current.copy, parent=current.parent,
-                    references=table.clone(current.references or {}), bytecode=current.bytecode }
-                aliases[node] = current.copy
-            end
+        -- Preflight the entire transition before moving or destroying any retained copies.
+        local reclaim = returned and returned.count or 0
+        if #order+#archived+#batch-reclaim>maxInstances then
+            stopAtInstanceLimit()
+            return false
         end
-        assert(#order+#archived+#batch <= maxInstances, "Pooled geometry capture reached MaxInstances.")
-        local group = { root=entry.copy, original=object }
+        if returned then
+            -- Swap-remove only this group's records; do not scan/shift the entire archive on every return.
+            for _, saved in ipairs(returned.entries) do
+                local index=saved.archiveIndex
+                local last=archived[#archived]
+                archived[index]=last; last.archiveIndex=index
+                archived[#archived]=nil; saved.archiveIndex=nil
+                pcall(function() saved.copy:Destroy() end)
+            end
+            for index=#groups,1,-1 do if groups[index]==returned then table.remove(groups,index) end end
+            result.ArchivedParts-=1
+            result.ReclaimedPlacements+=1
+        end
+        if oldSaved then return true end
+        local group = { root=entry.copy, original=object, count=#batch, entries=batch }
         groups[#groups+1] = group; archivedByOriginal[object] = groups
         for _, saved in ipairs(batch) do
             saved.group, saved.parentCopy = group, aliases[saved.parent]
             for name, value in pairs(saved.references) do saved.references[name] = aliases[value] or value end
             records[saved.original].copy = nil
-            archived[#archived+1] = saved
+            saved.archiveIndex=#archived+1
+            archived[saved.archiveIndex] = saved
         end
         result.ArchivedParts += 1
+        return true
     end
     local capture
     capture = function(object, removing, depth)
@@ -636,11 +672,12 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if not inside or not isInside or excludedObject(object) then return end
         if parent ~= root then
             if not records[parent] then capture(parent, removing, depth + 1) end
+            if limitReached then return end
             if not records[parent] then excluded[object] = true; return end
         end
         local entry = records[object]
         if not entry then
-            if #order+#archived >= maxInstances then fatal = "Region capture reached MaxInstances (" .. maxInstances .. ")."; return end
+            if #order+#archived >= maxInstances then stopAtInstanceLimit(); return end
             entry = { original = object, parent = parent, children = {} }
             records[object] = entry; order[#order + 1] = entry
             local connected, failure = pcall(function()
@@ -666,7 +703,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         -- Preserve its previous detached subtree before refreshing the active identity.
         if preserveReused and entry.removed and not removing and entry.copy and object:IsA("BasePart")
             and object.Anchored and entry.copy.Anchored and not samePlacement(entry.copy, object) then
-            archivePlacement(object, entry)
+            if not archivePlacement(object, entry) then return end
         end
         if entry.removed and not removing then entry.arrivedAt = os.clock(); pendingActivity[object]=true end
         entry.removed = removing == true
@@ -744,12 +781,13 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if entry then entry.removed=true; dirty[object]=nil end
     end)
     for index, object in ipairs(root:GetDescendants()) do
+        if limitReached then break end
         if not records[object] then guardedCapture(object) end
         if index % 250 == 0 then flush(); task.wait() end
         assert(not fatal, fatal)
     end
-    if beforeRequests then beforeRequests() end
-    local visitor = createRegionVisitor(player, scan.VisitRegions == true, registerCleanup)
+    if beforeRequests and not limitReached then beforeRequests() end
+    local visitor = not limitReached and createRegionVisitor(player, scan.VisitRegions == true, registerCleanup) or nil
     local visitStopped = false
     local function validVisit()
         if visitor and not visitor:Check() then
@@ -763,6 +801,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         result.Captured, tostring(route.Total), route.Spacing, route.HeightStep, visitor and movementMode or "request only", maxStops, maxRequests, maxDuration))
     local gainedParts, reason, lastRequested = 0, "stop budget", nil
     for index = 1, maxStops do
+        if limitReached then reason="instance budget"; break end
         if os.clock()-began>=maxDuration then reason="time budget"; break end
         if not validVisit() then reason="character changed"; break end
         local position = route:Next(gainedParts)
@@ -788,7 +827,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
                 done, succeeded, failure = true, false, "request time budget exceeded"
             end
             flush()
-            return validVisit() and os.clock()-began<maxDuration
+            return not limitReached and validVisit() and os.clock()-began<maxDuration
         end
         if visitor then
             local travelStarted=os.clock()
@@ -800,13 +839,14 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if not moved then
                 warn("[SaveInstance] Ending region visits: " .. tostring(completed));reason="visit failed"; break
             end
-            if not completed then reason=visitStopped and "character changed" or "time budget"; break end
+            if not completed then reason=limitReached and "instance budget" or visitStopped and "character changed" or "time budget"; break end
         end
         local requestWaitStarted=os.clock()
         while not done and tick() do task.wait(.05) end
         result.RequestWaitSeconds+=os.clock()-requestWaitStarted
         if worker and not done then pcall(task.cancel,worker) end
         worker=nil
+        if limitReached then reason="instance budget"; break end
         if visitStopped then reason="character changed"; break end
         if os.clock()-began>=maxDuration then reason="time budget"; break end
         if request then
@@ -819,7 +859,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         local settleStart=os.clock()
         repeat
             task.wait(.05); activityTick(); flush()
-        until not validVisit() or os.clock()-began>=maxDuration or os.clock()-settleStart>=maximumWait
+        until limitReached or not validVisit() or os.clock()-began>=maxDuration or os.clock()-settleStart>=maximumWait
             or os.clock()-settleStart>=minimumWait and os.clock()-lastArrival>=quietTime
         -- Capture late asset assignments before movement releases or reuses the local geometry.
         flush("visual")
@@ -830,12 +870,18 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         log(string.format("Stop %d/%s at (%.0f,%.0f,%.0f): %d new objects; %d nearby geometry arrivals; request %s; settle %.2fs%s.",
             result.Stops,tostring(math.min(route.Total,maxStops)),position.X,position.Y,position.Z,
             result.Captured-before,gainedParts,request and "sent" or "reused nearby request",os.clock()-settleStart,busy and " (still changing)" or ""))
+        if limitReached then reason="instance budget"; break end
         if visitStopped then reason="character changed"; break end
         if os.clock()-began>=maxDuration then reason="time budget"; break end
         if result.Stops==route.Total then reason="search window visited" end
     end
-    -- One bounded final pass captures the latest dirty properties, not an endlessly changing world.
-    flush(true)
+    -- Capacity exhaustion freezes the last valid copies; structural/copy failures remain fatal.
+    if not limitReached then flush(true) end
+    if limitReached then reason="instance budget" end
+    result.StopReason=reason
+    result.Partial=limitReached or reason~="search window visited" or result.RequestFailures>0
+    result.RetainedRecords=#order+#archived
+    result.MaxInstances=maxInstances
     disconnect()
     if visitor then visitor:Restore() end
     log(string.format("Coverage scan stopped: %s; %d/%s stops, %d/%d requests, %.1fs. Phase times: travel %.1fs, extra request wait %.1fs, settling %.1fs. Capture work %.1fs overlaps those phases; %d stops still changing.",
@@ -873,7 +919,8 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
             if override then override.__Children[#override.__Children+1] = saved.copy end
         end
     end
-    log(string.format("Retained %d previous pooled part placements (same-instance returns at unchanged placements are not duplicated).", result.ArchivedParts))
+    log(string.format("Retained %d previous pooled placements; reclaimed %d redundant returned placements. Capture records: %d/%d (%d originals, %d archived).",
+        result.ArchivedParts,result.ReclaimedPlacements,#order+#archived,maxInstances,#order,#archived))
     -- Respect object-specific ignore/decompile rules on their detached copies as well.
     for original, copy in pairs(result.Aliases) do
         if ignore[original] ~= nil then ignore[copy] = ignore[original] end
@@ -899,6 +946,9 @@ end
 local function exportWithPolicy(input, registerRestore)
     assert(type(input) == "table", "SaveInstance options must be a table.")
     local options = table.clone(input)
+    local captureStatus = options.OnCaptureStatus
+    assert(captureStatus == nil or type(captureStatus)=="function", "OnCaptureStatus must be a function.")
+    options.OnCaptureStatus = nil
     local streamScan = options.StreamScan
     options.StreamScan = nil
     assert(streamScan == nil or streamScan == false or type(streamScan) == "table", "StreamScan must be a table or false.")
@@ -1070,6 +1120,19 @@ local function exportWithPolicy(input, registerRestore)
             log("Streaming is disabled; region requests are unnecessary. Exporting the loaded world.")
         end
     end
+    if capture and capture.Partial and type(filePath)=="string" then
+        local stem,extension=filePath:match("^(.*)(%.rbx[lm]x?)$")
+        if stem then
+            if stem:sub(-8)~="_partial" then filePath=stem.."_partial"..extension end
+        elseif filePath:sub(-8)~="_partial" then filePath..="_partial" end
+        options.FilePath=filePath
+        warn("[SaveInstance] Saving a partial client snapshot: " .. tostring(capture.StopReason) .. ". Output: " .. filePath)
+    end
+    if captureStatus then
+        captureStatus({ Partial=capture and capture.Partial==true or false,
+            StopReason=capture and capture.StopReason or "current client snapshot", FilePath=filePath,
+            RetainedRecords=capture and capture.RetainedRecords, MaxInstances=capture and capture.MaxInstances })
+    end
     local serializationStarted=os.clock()
     exporter(options)
     log(string.format("Serialization, decompilation and output completed in %.1fs.",os.clock()-serializationStarted))
@@ -1101,4 +1164,4 @@ return function(options)
     busy = false
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true }

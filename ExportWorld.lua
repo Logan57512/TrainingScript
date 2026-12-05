@@ -66,7 +66,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -102,6 +102,12 @@ local function exportTarget(export, target)
         DecompilerBackend = DECOMPILER_BACKEND,
         ExcludeRobloxContent = EXCLUDE_ROBLOX_CONTENT,
         ExcludeDefaultPlayerScripts = EXCLUDE_DEFAULT_PLAYER_SCRIPTS,
+        OnCaptureStatus = function(status)
+            if type(status.FilePath) == "string" then modelPath = status.FilePath end
+            if status.Partial then
+                log("Saving partial coverage: " .. tostring(status.StopReason) .. ".")
+            end
+        end,
         Callback = function(xml)
             local written, failure = pcall(function()
                 assert(type(xml) == "string" and #xml > 0, "Exporter produced no data.")
