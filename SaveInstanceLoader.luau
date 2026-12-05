@@ -1,13 +1,59 @@
 -- Shared SaveInstance policy and verified USSI loader for Dex and ExportWorld.
 -- Consumers trust this file on the repository's main branch. USSI bytes are pinned here.
 -- UniversalSynSaveInstance https://discord.gg/wx4ThpAsmw
-local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/cfd82f9c277058863f4316143ce0db99fc9eed12/UniversalSynSaveInstance.luau"
-local LIBRARY_SHA256 = "113c2b7f674204514d7ec2a110c78b9579701aaba74827b22266379d628c3d85"
+local LIBRARY_URL = "https://raw.githubusercontent.com/Logan57512/TrainingScript/15b2510a8b4ed1c1e52317f9f52ea24d2ca6789f/UniversalSynSaveInstance.luau"
+local LIBRARY_SHA256 = "81c6de2e2959e49f3eb48d35aab886c0c836783fdb24229d7ebafd95d6a5d978"
 local function log(message) print("[SaveInstance] " .. message) end
+
+local CANCELLED='World export cancelled'
+local activeControl
+local function checkCancelled() if activeControl then activeControl:Check() end end
+
+-- The supervisor stays alive while this run's worker and serializer tasks are stopped.
+local function newCancelControl(token)
+    local control={Token=token,Threads={},CacheFiles={}}
+    function control:IsCancelled() return token and token.Cancelled==true end
+    function control:Check() assert(not self:IsCancelled(),CANCELLED) end
+    local wrapped=setmetatable({},{__index=task})
+    local function launch(method,delaySeconds,f,...)
+        control:Check()
+        if type(f)=='thread' then
+            local thread
+            if method=='delay' then thread=task.delay(delaySeconds,f,...) else thread=task[method](f,...) end
+            if coroutine.status(thread)~='dead' then control.Threads[thread]=true end
+            return thread
+        end
+        local thread,finished
+        local function work(...)
+            local ok,failure=pcall(function(...) control:Check();return f(...) end,...)
+            finished=true;if thread then control.Threads[thread]=nil end
+            if not ok and not control:IsCancelled() then error(failure,0) end
+        end
+        if method=='delay' then thread=task.delay(delaySeconds,work,...) else thread=task[method](work,...) end
+        if not finished then control.Threads[thread]=true end
+        return thread
+    end
+    wrapped.spawn=function(f,...) return launch('spawn',nil,f,...) end
+    wrapped.defer=function(f,...) return launch('defer',nil,f,...) end
+    wrapped.delay=function(seconds,f,...) return launch('delay',seconds,f,...) end
+    wrapped.wait=function(seconds)
+        control:Check()
+        local elapsed=task.wait(seconds);control:Check();return elapsed
+    end
+    wrapped.cancel=function(thread) control.Threads[thread]=nil;return task.cancel(thread) end
+    control.Tasks=wrapped
+    function control:Stop()
+        local current=coroutine.running()
+        for thread in pairs(self.Threads) do if thread~=current then pcall(task.cancel,thread) end end
+        table.clear(self.Threads)
+    end
+    return control
+end
 
 -- SHA-256 for verifying the module before compilation or execution.
 local nativeSha256
 local function sha256(message, noYield)
+    checkCancelled()
     if nativeSha256 then
         local ok,value=pcall(nativeSha256,message,'sha256')
         if ok and type(value)=='string' and #value==64 and value:match('^%x+$') then return value:lower() end
@@ -118,8 +164,15 @@ local function verifiedSource(url, expectedHash, label)
     assert(ok, label .. " download failed: " .. tostring(source) .. ". No verified local cache is available.")
     source = verify(source)
     if type(writefile) == "function" then
+        checkCancelled()
+        if activeControl then activeControl.CacheFiles[cachePath]=false end
         local cached = pcall(writefile, cachePath, source)
-        if not cached then log("Could not write " .. label .. " cache.") end
+        checkCancelled()
+        if cached and type(readfile)=='function' then
+            cached=pcall(function() assert(readfile(cachePath)==source) end)
+        end
+        if activeControl and cached then activeControl.CacheFiles[cachePath]=true end
+        if not cached then log("Could not verify the " .. label .. " cache.") end
     end
     return source
 end
@@ -130,21 +183,26 @@ local function compile(source, label)
     return chunk
 end
 
-local function loadExporter(decompiler)
+local function loadExporter(decompiler,control)
     local chunk = compile(verifiedSource(LIBRARY_URL, LIBRARY_SHA256, "UniversalSynSaveInstance"), "UniversalSynSaveInstance")
-    if decompiler then
-        assert(type(setfenv) == "function" and type(getfenv) == "function",
-            "This runtime needs setfenv/getfenv to use the selected decompiler.")
-        setfenv(chunk, setmetatable({ decompile = decompiler }, { __index = getfenv(chunk) }))
+    if decompiler or control then
+        assert(type(setfenv)=='function' and type(getfenv)=='function','This runtime requires setfenv/getfenv for controlled export.')
+        local overrides={decompile=decompiler}
+        if control then
+            overrides.task=control.Tasks
+            overrides.warn=function(...) if not control:IsCancelled() then warn(...) end end
+        end
+        setfenv(chunk,setmetatable(overrides,{__index=getfenv(chunk)}))
     end
     return chunk()
 end
 
 local localBackend
-local function getLocalDecompiler()
-    if not localBackend then
+local function getLocalDecompiler(control)
+    if control or not localBackend then
         log("Loading bundled local decompiler (no decompilation API calls)...")
         local chunk = compile(verifiedSource(DEX_LOCAL_URL, DEX_LOCAL_SHA256, "DexLocalDecompiler"), "DexLocalDecompiler")
+        if control then setfenv(chunk,setmetatable({task=control.Tasks},{__index=getfenv(chunk)})) end
         localBackend = chunk({ DecompilerOnly = true })
         assert(type(localBackend) == "table" and type(localBackend.decompile) == "function", "Dex did not return a local decompiler.")
     end
@@ -243,7 +301,7 @@ local function cleanupStaleExportFiles()
     log(string.format('Startup cleanup: removed %d stale exporter folders/caches; kept %d unrecognized or undeletable folders. Finished exports are retained.',removed,kept))
 end
 
-local function newSnapshotStore(codec, quality, registerCleanup, delivered)
+local function newSnapshotStore(codec, quality, registerCleanup, delivered,control)
     local http=game:GetService('HttpService')
     local disk=quality=='High'
     local folder='WorldExportTmp_'..http:GenerateGUID(false):gsub('%W','')
@@ -398,11 +456,11 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
         for native in pairs(natives) do pcall(destroy,native) end
         codec.Close()
         if disk and ownsFolder then
-            if delivered() then
+            if delivered() or control and control:IsCancelled() then
                 local leftovers=false
                 for path in pairs(files) do local removed=pcall(delfile,path);if not removed then leftovers=true end end
                 local removed=pcall(delfolder,folder)
-                if leftovers or not removed then warn('[SaveInstance] Output verified, but some temporary files could not be removed: '..folder) end
+                assert(not leftovers and removed,'Temporary files could not all be removed: '..folder)
             elseif next(files) then warn('[SaveInstance] Temporary export data retained at '..folder..'; the next run will check and clean stale exporter data.')
             else pcall(delfolder,folder) end
         end
@@ -411,7 +469,7 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
         assert(type(readfile)=='function' and type(writefile)=='function' and type(appendfile)=='function' and type(isfile)=='function'
             and type(isfolder)=='function' and type(makefolder)=='function' and type(delfile)=='function' and type(delfolder)=='function',
             'High quality requires verified filesystem writes. Select Low quality if unavailable.')
-        assert(not isfolder(folder),'Temporary directory already exists');makefolder(folder);ownsFolder=true
+        assert(not isfolder(folder),'Temporary directory already exists');ownsFolder=true;makefolder(folder)
         writeVerified(folder..'/owner.json',SNAPSHOT_OWNER)
         -- Test the actual shared-data extension and write size before moving the character.
         local path=folder..'/probe.txt';local payload=string.rep(' <>& é\n',32768)
@@ -421,13 +479,17 @@ local function newSnapshotStore(codec, quality, registerCleanup, delivered)
     return store
 end
 
-local function newStreamOutput(store,getPath,onComplete,markDelivered)
+local function newStreamOutput(store,getPath,onComplete,markDelivered,ownOutput,control)
     local sizes,shared,sharedPages={},{},{}
     local bytes,sharedBytes,chain,opened=0,0,'',false
     local function append(data)
         if #data==0 then return end
         local path=getPath()
-        if not opened then assert(not isfile(path),'Output already exists');writefile(path,'');opened=true end
+        if not opened then
+            assert(not isfile(path),'Output already exists')
+            if ownOutput then ownOutput(path) end
+            writefile(path,'');opened=true
+        end
         for offset=1,#data,131072 do
             local part=data:sub(offset,offset+131071)
             local ok,failure=pcall(appendfile,path,part)
@@ -441,6 +503,7 @@ local function newStreamOutput(store,getPath,onComplete,markDelivered)
         sharedPages[#sharedPages+1]=store:WriteAux('shared_'..(#sharedPages+1)..'.txt',data)
     end
     return function(data,event)
+        if control then control:Check() end
         if event=='shared' then
             shared[#shared+1]=data;sharedBytes+=#data
             if store.disk and sharedBytes>=131072 then flushShared() end
@@ -461,8 +524,9 @@ local function newStreamOutput(store,getPath,onComplete,markDelivered)
             end
             assert(checked==chain,'Final output checksum verification failed')
             actual=nil
-            if onComplete then onComplete({FilePath=getPath(),Bytes=bytes,Verified=true}) end
+            if control then control:Check() end
             markDelivered()
+            if onComplete then onComplete({FilePath=getPath(),Bytes=bytes,Verified=true}) end
         else append(data) end
     end
 end
@@ -1506,9 +1570,11 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
     return result
 end
 
-local function exportWithPolicy(input, registerRestore)
+local function exportWithPolicy(input, registerRestore,control)
     assert(type(input) == "table", "SaveInstance options must be a table.")
     local options = table.clone(input)
+    options.CancelToken=nil
+    if control.Token then options.RegisterCleanup=registerRestore end
     local quality=options.Quality
     assert(quality==nil or quality=='High' or quality=='Low','Quality must be High or Low')
     assert(not quality or not options.Binary,'Quality profiles currently support XML exports only')
@@ -1540,7 +1606,7 @@ local function exportWithPolicy(input, registerRestore)
         if decompiler then
             backendName = "Dex selected backend"
         elseif backendName == "Local" then
-            decompiler = getLocalDecompiler()
+            decompiler = getLocalDecompiler(control.Token and control or nil)
         else
             assert(type(decompile) == "function", "Executor decompiler is unavailable; select DecompilerBackend = Local.")
             decompiler = decompile
@@ -1631,7 +1697,8 @@ local function exportWithPolicy(input, registerRestore)
     options.IgnoreList = ignore
     local exporter
     if decompiler then exporter = exporters[decompiler] else exporter = defaultExporter end
-    if not exporter then
+    if control.Token then exporter=loadExporter(decompiler,control)
+    elseif not exporter then
         exporter = loadExporter(decompiler)
         assert(type(exporter) == "function", "USSI did not return an export function.")
         if decompiler then exporters[decompiler] = exporter else defaultExporter = exporter end
@@ -1640,8 +1707,18 @@ local function exportWithPolicy(input, registerRestore)
     local delivered, callbackFailure = false, nil
     local callback = options.Callback
     local filePath = options.FilePath
+    local ownedOutputs={}
+    local function ownOutput(path) control:Check();ownedOutputs[path]=true end
+    registerRestore(function()
+        if control:IsCancelled() and not delivered then
+            for path in pairs(ownedOutputs) do
+                if isfile(path) then assert(pcall(delfile,path),'Could not remove unfinished output: '..path) end
+            end
+        end
+    end,'remove cancelled output')
     options.Callback = function(data)
         local ok, failure = pcall(function()
+            control:Check()
             assert(type(data) == "string" and #data > 0, "USSI produced no data.")
             if not options.Binary then
                 assert(data:find('<roblox[%s>]') and data:find('</roblox>%s*$') and data:find('<Item[%s>]'),
@@ -1658,12 +1735,15 @@ local function exportWithPolicy(input, registerRestore)
                     filePath ..= extension
                 end
                 assert(type(isfile) ~= "function" or not isfile(filePath), "Output already exists: " .. filePath)
+                ownOutput(filePath)
                 writefile(filePath, data)
+                control:Check()
                 if type(readfile) == "function" then
                     assert(readfile(filePath) == data, "Export file failed read-back verification.")
                 end
             end
-            delivered = true
+            control:Check();delivered = true
+            if not callback and outputComplete then outputComplete({FilePath=filePath,Bytes=#data,Verified=type(readfile)=='function'}) end
         end)
         if not ok then callbackFailure = tostring(failure); error(callbackFailure, 0) end
     end
@@ -1688,9 +1768,9 @@ local function exportWithPolicy(input, registerRestore)
         sessionOptions.FilePath='snapshot_initialization_'..game:GetService('HttpService'):GenerateGUID(false)..'.rbxlx'
         local codec=exporter(sessionOptions)
         assert(type(codec)=='table' and type(codec.Capture)=='function','Update the verified USSI snapshot codec')
-        snapshotStore=newSnapshotStore(codec,quality,registerRestore,function() return delivered end)
+        snapshotStore=newSnapshotStore(codec,quality,registerRestore,function() return delivered end,control)
         if type(appendfile)=='function' and type(readfile)=='function' and type(isfile)=='function' then
-            options.ChunkSink=newStreamOutput(snapshotStore,function() return filePath end,outputComplete,function() delivered=true end)
+            options.ChunkSink=newStreamOutput(snapshotStore,function() return filePath end,outputComplete,function() delivered=true end,ownOutput,control)
             options.SaveCacheInterval=64
         elseif quality=='High' then error('High quality requires verified streaming file writes.') end
     end
@@ -1749,7 +1829,13 @@ local function exportWithPolicy(input, registerRestore)
 end
 
 return function(options)
-    assert(not busy, "Another SaveInstance export is still running.")
+    assert(type(options)=='table','SaveInstance options must be a table.')
+    assert(not busy,'Another SaveInstance export is still running.')
+    local token=options.CancelToken
+    assert(token==nil or type(token)=='table','CancelToken must be a table')
+    if token then
+        assert(type(task.cancel)=='function' and type(isfile)=='function' and type(delfile)=='function','Cancellation cleanup requires task.cancel, isfile and delfile.')
+    end
     local environment=type(getgenv)=='function' and getgenv() or _G
     local prior=environment.__WorldExportSession
     if type(prior)=='table' and prior.Active then
@@ -1758,22 +1844,44 @@ return function(options)
     end
     local session={Active=true,Thread=coroutine.running()}
     pcall(function() environment.__WorldExportSession=session end)
-    busy = true
-    local cleanups = {}
-    local ok, result = pcall(function()
-        cleanupStaleExportFiles()
-        return exportWithPolicy(options,function(cleanup,label)
-            cleanups[#cleanups+1]={cleanup,label or 'restore graphics quality'}
-        end)
+    busy=true
+    local control=newCancelControl(token)
+    local cleanups={}
+    local function register(cleanup,label)
+        control:Check();cleanups[#cleanups+1]={cleanup,label or 'restore export state'}
+    end
+    local function work()
+        control:Check();cleanupStaleExportFiles();control:Check()
+        return exportWithPolicy(options,register,control)
+    end
+    local ok,result,done
+    activeControl=control
+    local supervised,supervisorFailure=pcall(function()
+        if token then
+            if not control:IsCancelled() then control.Tasks.spawn(function() ok,result=pcall(work);done=true end) end
+            while not done and not control:IsCancelled() do task.wait(.05) end
+            if control:IsCancelled() then ok=false;result=CANCELLED end
+        else ok,result=pcall(work) end
     end)
-    for index = #cleanups, 1, -1 do
-        local cleaned, failure = pcall(cleanups[index][1])
-        if not cleaned then
-            warn("[SaveInstance] Could not " .. cleanups[index][2] .. ": " .. tostring(failure))
+    if not supervised then ok=false;result=supervisorFailure end
+    -- Cancel the run before releasing anything it could still access or write.
+    control:Stop();activeControl=nil
+    local failures=0
+    for index=#cleanups,1,-1 do
+        local cleaned,failure=pcall(cleanups[index][1])
+        if not cleaned then failures+=1;warn('[SaveInstance] Could not '..cleanups[index][2]..': '..tostring(failure)) end
+    end
+    if control:IsCancelled() then
+        for path,verified in pairs(control.CacheFiles) do
+            if not verified and isfile(path) then
+                local cleaned,failure=pcall(delfile,path)
+                if not cleaned then failures+=1;warn('[SaveInstance] Could not remove incomplete cache '..path..': '..tostring(failure)) end
+            end
         end
     end
-    busy = false;session.Active=false
+    busy=false;session.Active=false
     pcall(function() if environment.__WorldExportSession==session then environment.__WorldExportSession=nil end end)
-    if not ok then error(result, 0) end
+    if control:IsCancelled() then return nil,{Cancelled=true,CleanupFailures=failures} end
+    if not ok then error(result,0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true }

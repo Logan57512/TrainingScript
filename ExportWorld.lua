@@ -55,9 +55,13 @@ local function log(message)
     print("[World export] " .. message)
 end
 
+local cancelToken
 local function loadSharedSaveInstance()
     local url = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/SaveInstanceLoader.luau"
-    local ok, source = pcall(game.HttpGet, game, url, true)
+    local done,ok,source
+    local download=task.spawn(function() ok,source=pcall(game.HttpGet,game,url,true);done=true end)
+    while not done and not cancelToken.Cancelled do task.wait(.05) end
+    if cancelToken.Cancelled then pcall(task.cancel,download);error('World export cancelled',0) end
     assert(ok, "Could not download shared SaveInstance loader: " .. tostring(source))
     assert(type(source) == "string" and #source > 0, "Shared SaveInstance loader is empty.")
     local chunk, failure = loadstring(source, "SaveInstanceLoader")
@@ -66,7 +70,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -147,6 +151,31 @@ if selectedQuality then
         MAXIMIZE_GRAPHICS_QUALITY=false
     end
 end
+local function createCancelPanel(token)
+    local parent=game:GetService('Players').LocalPlayer:WaitForChild('PlayerGui')
+    assert(not parent:FindFirstChild('_WorldExportProgress'),'An export is already running; use its Cancel button.')
+    local gui=Instance.new('ScreenGui');gui.Name='_WorldExportProgress';gui.ResetOnSpawn=false;gui.DisplayOrder=1001
+    local panel=Instance.new('Frame');panel.AnchorPoint=Vector2.new(1,0);panel.Position=UDim2.new(1,-16,0,84)
+    panel.Size=UDim2.new(0,220,0,96);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
+    local round=Instance.new('UICorner');round.CornerRadius=UDim.new(0,10);round.Parent=panel
+    local label=Instance.new('TextLabel');label.BackgroundTransparency=1;label.Text='World export running'
+    label.Font=Enum.Font.Gotham;label.TextSize=16;label.TextColor3=Color3.fromRGB(235,238,245)
+    label.Position=UDim2.fromScale(.05,.08);label.Size=UDim2.fromScale(.9,.28);label.Parent=panel
+    local button=Instance.new('TextButton');button.Name='CancelExport';button.Text='Cancel export';button.Font=Enum.Font.GothamMedium
+    button.TextSize=18;button.TextColor3=Color3.new(1,1,1);button.BackgroundColor3=Color3.fromRGB(174,55,61)
+    button.Position=UDim2.fromScale(.05,.43);button.Size=UDim2.fromScale(.9,.46);button.Parent=panel
+    local connection=button.Activated:Connect(function()
+        if token.Cancelled or token.Finished then return end
+        token.Cancelled=true;button.Text='Cancelling...';button.Active=false;button.AutoButtonColor=false
+        label.Text='Stopping and cleaning up'
+    end)
+    gui.Parent=parent
+    return gui,function() connection:Disconnect();gui:Destroy() end
+end
+
+cancelToken={Cancelled=false}
+local cancelGui,closeCancelPanel=createCancelPanel(cancelToken)
+
 local http = game:GetService("HttpService")
 local function exportTarget(export, target)
     local suffix = os.date("%Y%m%d_%H%M%S") .. "_" .. http:GenerateGUID(false):sub(1, 8)
@@ -154,14 +183,14 @@ local function exportTarget(export, target)
     local wholePlace = target == game
     local modelPath = safeTargetName .. "_" .. suffix .. (wholePlace and ".rbxlx" or ".rbxmx")
     local completed = false
-    local callbackError
-
-    export({
+    local _,status=export({
         Object = target,
+        CancelToken=cancelToken,
+        IgnoreList={[cancelGui]=true},
         Quality = selectedQuality,
         OnOutputComplete = function(status)
             modelPath=status.FilePath;completed=true
-            log(string.format("Wrote %s (%d bytes); checksum read-back passed.",modelPath,status.Bytes))
+            log(string.format('Wrote %s (%d bytes)%s',modelPath,status.Bytes,status.Verified and '; read-back passed.' or '.'))
         end,
         FilePath = modelPath,
         StreamScan = EXPORT_WHOLE_PLACE and REQUEST_REGIONS and STREAM_SCAN or false,
@@ -177,37 +206,13 @@ local function exportTarget(export, target)
                 log("Saving partial coverage: " .. tostring(status.StopReason) .. ".")
             end
         end,
-        Callback = function(xml)
-            local written, failure = pcall(function()
-                assert(type(xml) == "string" and #xml > 0, "Exporter produced no data.")
-                -- These are basic envelope checks, not a full XML/Roblox validation.
-                assert(xml:find('<roblox[%s>]') and xml:find('</roblox>%s*$'),
-                    "Output does not have the expected Roblox XML envelope.")
-                assert(xml:find('<Item[%s>]'), "Output contains no serialized instances.")
-                if type(isfile) == "function" then
-                    assert(not isfile(modelPath), "Output already exists; rerun for a new filename.")
-                end
-                writefile(modelPath, xml)
-                log(string.format("Wrote %s (%d bytes).", modelPath, #xml))
-                if type(readfile) == "function" then
-                    assert(readfile(modelPath) == xml, "Read-back differs from the generated data.")
-                    log("Read-back verification passed.")
-                else
-                    log("readfile is unavailable; file contents could not be verified after writing.")
-                end
-                completed = true
-            end)
-            if not written then
-                callbackError = tostring(failure)
-                error(callbackError)
-            end
-        end,
     })
-    assert(not callbackError, callbackError)
+    if status and status.Cancelled then return nil,status end
     assert(completed, "Exporter returned without delivering a model. Check its console errors above.")
     return modelPath
 end
 
+local function runExport()
 assert(type(writefile) == "function", "This runtime does not expose writefile.")
 assert(type(loadstring) == "function", "This runtime does not expose loadstring.")
 local paths = TARGET_PATHS
@@ -231,21 +236,28 @@ local loaded, export = pcall(function()
     return exporter
 end)
 if not loaded then
-    warn("[World export] Could not load exporter: " .. tostring(export))
+    if cancelToken.Cancelled then log('Cancelled while loading; no capture was started.')
+    else warn('[World export] Could not load exporter: '..tostring(export)) end
     return
 end
 
 local succeeded, failed = 0, 0
 for index, path in ipairs(paths) do
     local label = string.format("Target %d/%d", index, #paths)
-    local ok, result = pcall(function()
+    if cancelToken.Cancelled then break end
+    local ok, result, status = pcall(function()
         local target, resolvedPath
         if EXPORT_WHOLE_PLACE then target, resolvedPath = game, "client-visible place"
         else target, resolvedPath = resolveTarget(path) end
         log(label .. ": Exporting " .. resolvedPath .. "...")
         return exportTarget(export, target)
     end)
-    if ok then
+    if status and status.Cancelled then
+        if status.CleanupFailures>0 then warn('[World export] Cancelled; some cleanup failed. Check the messages above.')
+        else log('Cancelled. Temporary data and unfinished output cleaned up.') end
+        return
+    elseif cancelToken.Cancelled then log('Cancelled.');return
+    elseif ok then
         succeeded += 1
         log(label .. ": Finished " .. result .. ".")
     else
@@ -254,3 +266,8 @@ for index, path in ipairs(paths) do
     end
 end
 log(string.format("Finished. %d succeeded, %d failed.", succeeded, failed))
+end
+local ok,failure=pcall(runExport)
+cancelToken.Finished=true
+closeCancelPanel()
+if not ok then warn('[World export] '..tostring(failure)) end
