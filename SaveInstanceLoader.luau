@@ -632,6 +632,123 @@ local function newGeometryRoute(center, spacing, heightStep, streamRadius, minim
     return route
 end
 
+-- Adaptive coverage retains one capture while choosing the next useful streaming region.
+local function newAdaptiveRoute(center, spacing, heightStep, minimumY, scan, number)
+    local radius=number('Radius',8,0,8,true)
+    local low={X=-radius,Y=-number('LayersBelow',32,0,32,true),Z=-radius}
+    local high={X=radius,Y=number('LayersAbove',32,0,32,true),Z=radius}
+    if minimumY then low.Y=math.max(low.Y,math.ceil((minimumY-center.Y)/heightStep)) end
+    if scan.Bounds then
+        local a,b=scan.Bounds.Min,scan.Bounds.Max
+        assert(typeof(a)=='Vector3' and typeof(b)=='Vector3','Adaptive Bounds require Min/Max Vector3 values')
+        for _,axis in ipairs({'X','Y','Z'}) do
+            assert(a[axis]==a[axis] and b[axis]==b[axis] and math.abs(a[axis])<10000000 and math.abs(b[axis])<10000000 and a[axis]<=center[axis] and center[axis]<=b[axis],'Adaptive Bounds must be finite and contain the scan center')
+            local step=axis=='Y' and heightStep or spacing
+            low[axis]=math.max(low[axis],math.ceil((a[axis]-center[axis])/step))
+            high[axis]=math.min(high[axis],math.floor((b[axis]-center[axis])/step))
+        end
+    end
+    assert(low.Y<=0 and high.Y>=0,'Scan center is below the configured safe visit height')
+    local emptyProbes=number('EmptyProbes',2,1,3,true)
+    local maximum=number('MaxCandidates',12000,32,25000,true)
+    local cells,pending,observed={},{},setmetatable({},{__mode='k'})
+    local discoveries={}
+    local count,known,version=0,0,0
+    local last,inFlight,previousDirection=center,nil,nil
+    local started=false
+    local directions={{0,1,0},{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}
+    local route={Spacing=spacing,HeightStep=heightStep,Total=number('MaxStops',100,1,1000,true),Visited=0,Retries=0,EmptyStops=0,StopReason='adaptive frontier exhausted'}
+    local function inside(x,y,z) return x>=low.X and x<=high.X and y>=low.Y and y<=high.Y and z>=low.Z and z<=high.Z end
+    local function key(x,y,z) return x..':'..y..':'..z end
+    local function enqueue(x,y,z,depth)
+        if not inside(x,y,z) then return end
+        local id=key(x,y,z);local cell=cells[id]
+        if not cell then
+            if count>=maximum then route.StopReason='adaptive candidate budget';return end
+            count+=1
+            cell={Id=id,X=x,Y=y,Z=z,Depth=depth,Attempts=0,Position=center+Vector3.new(x*spacing,y*heightStep,z*spacing)};cells[id]=cell
+        else cell.Depth=math.min(cell.Depth,depth) end
+        if not cell.Visited and cell~=inFlight then pending[id]=cell end
+        return cell
+    end
+    local function neighbors(cell,depth)
+        for _,d in ipairs(directions) do enqueue(cell.X+d[1],cell.Y+d[2],cell.Z+d[3],depth) end
+    end
+    function route:Observe(part)
+        if not part:IsA('BasePart') or not part.Anchored then return end
+        local p,s,cf=part.Position,part.Size,part.CFrame
+        local prior=observed[part];if prior and prior.CFrame==cf and prior.Size==s then return end
+        observed[part]={CFrame=cf,Size=s}
+        local extent={}
+        for _,axis in ipairs({'X','Y','Z'}) do
+            extent[axis]=(math.abs(cf.RightVector[axis])*s.X+math.abs(cf.UpVector[axis])*s.Y+math.abs(cf.LookVector[axis])*s.Z)*.5
+            local step=axis=='Y' and heightStep or spacing
+            if p[axis]~=p[axis] or extent[axis]~=extent[axis] or p[axis]+extent[axis]<center[axis]+low[axis]*step or p[axis]-extent[axis]>center[axis]+high[axis]*step then return end
+        end
+        local function sample(x,y,z)
+            local ix=math.clamp(math.floor((x-center.X)/spacing+.5),low.X,high.X)
+            local iy=math.clamp(math.floor((y-center.Y)/heightStep+.5),low.Y,high.Y)
+            local iz=math.clamp(math.floor((z-center.Z)/spacing+.5),low.Z,high.Z)
+            local cell=enqueue(ix,iy,iz,0)
+            if cell and not cell.Supported then
+                cell.Supported=true;known+=1;version+=1;discoveries[version]=cell
+                neighbors(cell,1)
+            end
+        end
+        -- Center and bounding faces seed destinations without expanding every bounding-box voxel.
+        sample(p.X,p.Y,p.Z)
+        sample(p.X+extent.X,p.Y,p.Z);sample(p.X-extent.X,p.Y,p.Z)
+        sample(p.X,p.Y+extent.Y,p.Z);sample(p.X,p.Y-extent.Y,p.Z)
+        sample(p.X,p.Y,p.Z+extent.Z);sample(p.X,p.Y,p.Z-extent.Z)
+    end
+    function route:Next()
+        assert(not inFlight,'Complete the previous adaptive stop before choosing another')
+        local best,bestScore
+        if not started then started=true;best=enqueue(0,0,0,0) end
+        if not best then
+            local slice=os.clock();local scanned=0
+            for _,cell in pairs(pending) do
+                local unseen=0
+                for _,d in ipairs(directions) do
+                    local x,y,z=cell.X+d[1],cell.Y+d[2],cell.Z+d[3]
+                    local other=cells[key(x,y,z)]
+                    if inside(x,y,z) and (not other or not other.Visited) then unseen+=1 end
+                end
+                local delta=cell.Position-last;local distance=delta.Magnitude/spacing
+                local usefulness=1+unseen*.35+(cell.Supported and 1.5 or 0)-cell.Depth*.3
+                local score=usefulness/(1+distance*.5)-cell.Attempts*.75
+                if previousDirection and delta:Dot(previousDirection)>0 then score+=.12 end
+                if not bestScore or score>bestScore or score==bestScore and cell.Id<best.Id then best,bestScore=cell,score end
+                scanned+=1
+                if scanned%512==0 and os.clock()-slice>=.004 then task.wait();slice=os.clock() end
+            end
+        end
+        if not best then return nil end
+        pending[best.Id]=nil;inFlight=best;best.StartVersion=version
+        return best.Position
+    end
+    function route:Complete(position,info)
+        local cell=inFlight;assert(cell and (cell.Position-position).Magnitude<.01,'Adaptive completion does not match the requested stop')
+        cell.Attempts+=1;inFlight=nil
+        if not info.Successful then
+            if cell.Attempts<2 then pending[cell.Id]=cell;self.Retries+=1 else cell.Visited=true end
+        else
+            cell.Visited=true;self.Visited+=1
+            local productive=cell.Supported
+            -- Unrelated live changes elsewhere must not make an empty stop look useful.
+            local nearby=math.max(spacing,heightStep)*2
+            for index=cell.StartVersion+1,version do
+                if (discoveries[index].Position-position).Magnitude<=nearby then productive=true;break end
+            end
+            if productive then neighbors(cell,1)
+            else self.EmptyStops+=1;if cell.Depth<emptyProbes then neighbors(cell,cell.Depth+1) end end
+        end
+        previousDirection=position-last;last=position
+    end
+    function route:Describe() return string.format('adaptive frontier: %d candidates, %d geometry cells',count,known) end
+    return route
+end
+
 -- Plan requests inside a bounded search window; empty cells never establish a map edge.
 local function planStreamRequests(root, scan, center, number)
     local minimumVisitY
@@ -653,15 +770,15 @@ local function planStreamRequests(root, scan, center, number)
     vector(center, "StreamScan.Center")
     local radiusOk, streamRadius = pcall(function() return root.StreamingMinRadius end)
     if not radiusOk or type(streamRadius) ~= "number" or streamRadius ~= streamRadius or streamRadius <= 0 then streamRadius = 128 end
-    local spacing = number("Spacing", math.clamp(streamRadius, 32, 256), 32, 8192)
-    local heightStep = number("HeightStep", scan.Mode=="Geometry" and spacing or math.min(spacing, 96), 16, 8192)
+    local spacing = number("Spacing", scan.Mode=="Adaptive" and math.clamp(streamRadius*.75,32,192) or math.clamp(streamRadius,32,256),32,8192)
+    local heightStep = number("HeightStep", (scan.Mode=="Geometry" or scan.Mode=="Adaptive") and spacing or math.min(spacing,96), 16, 8192)
     if spacing > streamRadius or heightStep > streamRadius then
         warn("[SaveInstance] Request spacing exceeds the minimum streaming radius; gaps may remain between cells.")
     end
     local route = { Spacing = spacing, HeightStep = heightStep, Visited = 0 }
     local positions = scan.Positions
     local mode = scan.Mode or (scan.Bounds and "Bounds" or "Grid")
-    assert(mode == "Explore" or mode == "Bounds" or mode == "Grid" or mode == "Geometry", "StreamScan.Mode must be Explore, Bounds, Grid or Geometry.")
+    assert(mode == "Explore" or mode == "Bounds" or mode == "Grid" or mode == "Geometry" or mode == "Adaptive", "StreamScan.Mode must be Explore, Bounds, Grid, Geometry or Adaptive.")
     if positions ~= nil then
         assert(type(positions) == "table" and #positions > 0 and #positions <= 500, "StreamScan.Positions must contain 1..500 coordinates.")
         for _, position in ipairs(positions) do vector(position, "StreamScan.Positions entry"); visitHeight(position) end
@@ -670,6 +787,8 @@ local function planStreamRequests(root, scan, center, number)
             self.Visited += 1
             return positions[self.Visited]
         end
+    elseif mode == "Adaptive" then
+        return newAdaptiveRoute(center,spacing,heightStep,minimumVisitY,scan,number)
     elseif mode == "Geometry" then
         return newGeometryRoute(center,spacing,heightStep,streamRadius,minimumVisitY,scan,number)
     elseif mode == "Bounds" then
@@ -1223,8 +1342,8 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         end
         return true
     end
-    log(string.format("Retained %d initial objects. Search window: %s cells, spacing %.0f, height step %.0f; movement %s. Limits: %d stops, %d requests, %.0fs.",
-        result.Captured, tostring(route.Total), route.Spacing, route.HeightStep, visitor and movementMode or "request only", maxStops, maxRequests, maxDuration))
+    log(string.format("Retained %d initial objects. Search: %s; spacing %.0f, height step %.0f; movement %s. Limits: %d stops, %d requests, %.0fs.",
+        result.Captured, route.Describe and route:Describe() or tostring(route.Total).." cells", route.Spacing, route.HeightStep, visitor and movementMode or "request only", maxStops, maxRequests, maxDuration))
     local gainedParts, reason, lastRequested = 0, "stop budget", nil
     for index = 1, maxStops do
         if limitReached then reason="instance budget"; break end
@@ -1296,6 +1415,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         local busy=os.clock()-lastArrival<quietTime and os.clock()-settleStart>=maximumWait
         if busy then result.BusyStops+=1 end
         gainedParts=localGeometry-beforeGeometry
+        if route.Complete then route:Complete(position,{Successful=done and succeeded}) end
         log(string.format("Stop %d/%s at (%.0f,%.0f,%.0f): %d new objects; %d nearby geometry arrivals; request %s; settle %.2fs%s.",
             result.Stops,tostring(math.min(route.Total,maxStops)),position.X,position.Y,position.Z,
             result.Captured-before,gainedParts,request and "sent" or "reused nearby request",os.clock()-settleStart,busy and " (still changing)" or ""))
@@ -1304,6 +1424,7 @@ local function collectStreamedWorld(root, players, scan, options, registerCleanu
         if os.clock()-began>=maxDuration then reason="time budget"; break end
         if result.Stops==route.Total and not route.StopReason then reason="search window visited" end
     end
+    if route.Describe then log(route:Describe()..string.format('; %d successful visits, %d empty stops, %d retries.',route.Visited,route.EmptyStops,route.Retries)) end
     -- Capacity exhaustion freezes the last valid copies; structural/copy failures remain fatal.
     if not limitReached then flush(true) end
     if limitReached then reason="instance budget" end
@@ -1655,4 +1776,4 @@ return function(options)
     pcall(function() if environment.__WorldExportSession==session then environment.__WorldExportSession=nil end end)
     if not ok then error(result, 0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true }

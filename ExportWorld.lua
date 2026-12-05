@@ -66,7 +66,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -100,7 +100,7 @@ local function chooseQuality()
         return item
     end
     label('Export quality',.05,.12,24)
-    label('High: preserves captured properties. Uses verified temporary storage.\nLow: quick geometry scan. Textures may be incomplete.',.20,.24,16)
+    label('High: adaptive exploration, full captured properties, temporary storage.\nLow: quick geometry scan. Textures may be incomplete.',.20,.24,16)
     local event=Instance.new('BindableEvent');local selected,finished
     local function button(text,x,color,value)
         local item=Instance.new('TextButton');item.Text=text;item.TextSize=18;item.Font=Enum.Font.GothamMedium
@@ -126,13 +126,24 @@ if selectedQuality then
     STREAM_SCAN.MaxInstances=selectedQuality=="High" and 250000 or 150000
     STREAM_SCAN.RefreshInterval=selectedQuality=="High" and 2 or .75
     if selectedQuality=="Low" then
-        -- Low follows observed geometry instead of scanning High's fixed height layers.
+        -- Low uses quick geometry sweeps with short waits.
         STREAM_SCAN.Mode="Geometry";STREAM_SCAN.GeometryOnly=true
         STREAM_SCAN.Spacing=nil;STREAM_SCAN.HeightStep=nil
         STREAM_SCAN.MovementSpeed=256;STREAM_SCAN.RefreshInterval=2
         STREAM_SCAN.MinimumWait=.05;STREAM_SCAN.QuietTime=.1;STREAM_SCAN.MaximumWait=.25
         STREAM_SCAN.RequestTimeout=.75;STREAM_SCAN.EmptyProbes=2
         STREAM_SCAN.MaxStops=48;STREAM_SCAN.MaxRequests=48;STREAM_SCAN.MaxDuration=90
+        MAXIMIZE_GRAPHICS_QUALITY=false
+    else
+        -- High selects useful streaming regions from newly discovered geometry.
+        STREAM_SCAN.Mode="Adaptive";STREAM_SCAN.GeometryOnly=false
+        STREAM_SCAN.Radius=8;STREAM_SCAN.LayersAbove=32;STREAM_SCAN.LayersBelow=32
+        STREAM_SCAN.Spacing=nil;STREAM_SCAN.HeightStep=nil
+        STREAM_SCAN.MovementMode="Teleport";STREAM_SCAN.RefreshInterval=2
+        STREAM_SCAN.RequestTimeout=1.5;STREAM_SCAN.EmptyProbes=2;STREAM_SCAN.MaxCandidates=12000
+        STREAM_SCAN.MinimumWait=.15;STREAM_SCAN.QuietTime=.25;STREAM_SCAN.MaximumWait=1
+        STREAM_SCAN.MaxStops=100;STREAM_SCAN.MaxRequests=100;STREAM_SCAN.MaxDuration=180
+        -- Property/asset references can be saved without forcing the iPad to render at level 10.
         MAXIMIZE_GRAPHICS_QUALITY=false
     end
 end
