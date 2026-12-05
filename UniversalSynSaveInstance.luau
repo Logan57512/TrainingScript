@@ -4764,6 +4764,10 @@ local function synsaveinstance(...)
 		ExtraInstances = {},
 		InstanceOverrides = false,
 		ReferenceAliases = false,
+		SnapshotSession = false,
+		SnapshotDigest = false,
+		SnapshotQuality = false,
+		ChunkSink = false,
 		NilInstances = false,
 		NilInstancesFixes = {},
 
@@ -6783,11 +6787,106 @@ local function synsaveinstance(...)
 		return out
 	end
 
+	-- Property encoding is shared with the normal XML writer; snapshots contain no executable data.
+	local function newSnapshotSession()
+		local templates, defaults = {}, {}
+		local function xml(tag, name, value)
+			return '<'..tag..' name="'..name..'">'..value..'</'..tag..'>'
+		end
+		local session = {}
+		function session.DecodeBytecode(data)
+			return data.Bytecode and base64decode(data.Bytecode)
+		end
+		function session.Capture(instance, original, bytecode)
+			local priorPool, priorInline, priorResolver = sharedStrings, attributeRefsInline, attributeRefOfHandle
+			local pool = setmetatable({}, { __index=function(t,value)
+				local hex=OPTIONS.SnapshotDigest(value):sub(1,32)
+				local raw=hex:gsub('%x%x',function(pair) return string.char(tonumber(pair,16)) end)
+				local id=base64encode(raw); rawset(t,value,id); return id
+			end })
+			sharedStrings, attributeRefsInline = pool, false
+			attributeRefOfHandle = function() return nil end
+			local ok, data, attributes = pcall(function()
+				local class=instance.ClassName
+				local propClass=class
+				if not ClassList[class] or not isClassSerializable(class) then class,propClass='Folder','Instance' end
+				local result={Version=1,ClassName=class,Name=instance.Name,Properties={},Shared={}}
+				local attrRefs={}
+				local low=OPTIONS.SnapshotQuality=='Low'
+				local family
+				if low then
+					local mesh=original:IsA('MeshPart') and original or original.Parent
+					if mesh and mesh:IsA('MeshPart') then
+						family=mesh.ClassName..'\0'..mesh.Name..'\0'..tostring(mesh.MeshId)
+						if instance:IsA('SurfaceAppearance') then family..='\0'..instance.Name..'\0'..tostring(instance.AlphaMode) end
+					end
+				end
+				local default
+				if low and defaults[propClass]~=false then
+					default=defaults[propClass]
+					if not default then local created,value=pcall(Instance.new,propClass);default=created and value or false;defaults[propClass]=default end
+				end
+				for _,property in GetInheritedProps(propClass) do
+					local name,kind=property.Name,property.ValueType
+					if IgnoreProperties[name] then continue end
+					if name=='Source' and kind=='ProtectedString' then
+						result.Properties[#result.Properties+1]={Source=true};continue
+					end
+					if low and instance:IsA('SurfaceAppearance') and (name:find('NormalMap',1,true) or name:find('RoughnessMap',1,true) or name:find('MetalnessMap',1,true)) then continue end
+					local raw=readProperty(instance,property)
+					if raw==__BREAK then continue end
+					if low and default and property.CanRead and not property.Special then
+						local readable,value=pcall(index,default,name)
+						if readable and value==raw then continue end
+					end
+					if name=='AttributesSerialize' then
+						for attribute,value in instance:GetAttributes() do
+							if typeof(value)=='InstanceHandle' then
+								local key='__attrRef_'..attribute;attrRefs[key]=value:Get()
+								result.Properties[#result.Properties+1]={Ref=key,Type='Instance'}
+							end
+						end
+					end
+					if property.Category=='Class' then
+						result.Properties[#result.Properties+1]={Ref=name,Type=kind};continue
+					end
+					local encoder=property.Category=='Enum' and XML_Encoders.EnumItem or XML_Encoders[kind] or XML_Encoders[property.Optional]
+					if property.Optional and raw==nil then continue end
+					if not encoder then error('Unsupported snapshot property type: '..tostring(kind)) end
+					local value,tag=encoder(raw);tag=tag or (property.Category=='Enum' and 'token' or kind)
+					local encoded=xml(tag,name,value)
+					local sample=family and ((instance:IsA('SurfaceAppearance') and (name=='ColorMap' or name=='ColorMapContent')) or (instance:IsA('MeshPart') and (name=='TextureID' or name=='TextureContent')))
+					if sample then
+						local key=family..'\0'..name
+						local present=value:match('<url>(.+)</url>') or value:match('<uri>(.+)</uri>')
+						if present and present~='rbxassetid://0' then templates[key]=templates[key] or encoded end
+						encoded=templates[key] or encoded
+					end
+					result.Properties[#result.Properties+1]=encoded
+				end
+				for value,id in pool do result.Shared[#result.Shared+1]={Id=id,Value=value} end
+				table.sort(result.Shared,function(a,b) return a.Id<b.Id end)
+				if bytecode then result.Bytecode=base64encode(bytecode) end
+				return result,attrRefs
+			end)
+			sharedStrings,attributeRefsInline,attributeRefOfHandle=priorPool,priorInline,priorResolver
+			if not ok then error(data,0) end
+			return data,attributes
+		end
+		function session.Close()
+			for _,instance in defaults do if instance then instance:Destroy() end end
+			table.clear(defaults);table.clear(templates)
+		end
+		return session
+	end
+
 	local function emitXML(ctx)
 		local chunks = table.create(1)
 		local savebuffer, savebuffer_size = {}, 1
 		local header = '<roblox version="4">'
 		local refs = ctx.refs
+		local snapshotShared = {}
+		local sharedSeen = {}
 
 		local function ReturnProperty(tag, propertyName, value)
 			return "<" .. tag .. ' name="' .. propertyName .. '">' .. value .. "</" .. tag .. ">"
@@ -6808,7 +6907,7 @@ local function synsaveinstance(...)
 			local savestr_len = #savestr
 			totalsize += savestr_len
 
-			table.insert(chunks, savestr)
+			if OPTIONS.ChunkSink then OPTIONS.ChunkSink(savestr) else table.insert(chunks, savestr) end
 
 			table.clear(savebuffer)
 			savebuffer_size = 1
@@ -6832,7 +6931,28 @@ local function synsaveinstance(...)
 				savebuffer[savebuffer_size] = ReturnItem(entry.tag, instance)
 				savebuffer_size += 1
 
-				if entry.propsOnly then
+				if entry.override and entry.override.__Snapshot then
+					local data=entry.override.__Snapshot()
+					assert(data.Version==1 and type(data.Properties)=='table','Invalid encoded snapshot')
+					for _,piece in ipairs(data.Properties) do
+						local encoded
+						if type(piece)=='string' then encoded=piece
+						elseif piece.Source then encoded=ReturnProperty('ProtectedString','Source',XML_Encoders.ProtectedString(sourceFor(instance,decompileIgnoreMap[instance])))
+						elseif piece.Ref then
+							local target=entry.override.Properties[piece.Ref]
+							local ref=target and refs[target]
+							encoded=ReturnProperty('Ref',piece.Ref,ref~=nil and not refIsInvalid(target,piece.Type) and tostring(ref) or 'null')
+						else error('Invalid snapshot property record') end
+						savebuffer[savebuffer_size]=encoded;savebuffer_size+=1
+					end
+					for _,shared in ipairs(data.Shared) do
+						if not sharedSeen[shared.Id] then
+							sharedSeen[shared.Id]=true
+							local xml='<SharedString md5="'..shared.Id..'">'..shared.Value..'</SharedString>'
+							if OPTIONS.ChunkSink then OPTIONS.ChunkSink(xml,'shared') else snapshotShared[#snapshotShared+1]=xml end
+						end
+					end
+				elseif entry.propsOnly then
 					for propName, value in entry.override.Properties do
 						if type(value) == "function" then
 							value = value() -- Deferred Source (README): resolved at encode time
@@ -6987,18 +7107,17 @@ local function synsaveinstance(...)
 			save_hierarchy(extra.collectedRoots, ctx)
 		end
 
-		do
-			local tmp = { "<SharedStrings>" }
-			for value, id in sharedStrings do
-				table.insert(tmp, '<SharedString md5="' .. id .. '">' .. value .. "</SharedString>")
-			end
-
-			if 1 < #tmp then
-				savebuffer[savebuffer_size] = table.concat(tmp)
-				savebuffer_size += 1
-				savebuffer[savebuffer_size] = "</SharedStrings>"
-				savebuffer_size += 1
-			end
+		if OPTIONS.ChunkSink then
+			save_cache()
+			OPTIONS.ChunkSink('<SharedStrings>')
+			OPTIONS.ChunkSink(nil,'shared-end')
+			for value,id in sharedStrings do OPTIONS.ChunkSink('<SharedString md5="'..id..'">'..value..'</SharedString>') end
+			OPTIONS.ChunkSink('</SharedStrings>')
+		else
+			local tmp={'<SharedStrings>'}
+			for value,id in sharedStrings do tmp[#tmp+1]='<SharedString md5="'..id..'">'..value..'</SharedString>' end
+			for _,xml in ipairs(snapshotShared) do tmp[#tmp+1]=xml end
+			if #tmp>1 then tmp[#tmp+1]='</SharedStrings>';savebuffer[savebuffer_size]=table.concat(tmp);savebuffer_size+=1 end
 		end
 
 		savebuffer[savebuffer_size] =
@@ -7344,6 +7463,8 @@ local function synsaveinstance(...)
 
 		if CopyToClipboard then
 			setrbxclipboard(table.concat(chunks))
+		elseif OPTIONS.ChunkSink then
+			OPTIONS.ChunkSink(nil,'complete')
 		elseif Callback then
 			Callback(table.concat(chunks), chunks)
 		elseif OPTIONS.AlternativeWritefile and appendfile then
@@ -8055,6 +8176,13 @@ local function synsaveinstance(...)
 			end
 		end
 	end
+	if OPTIONS.SnapshotSession then
+		assert(type(OPTIONS.SnapshotDigest)=='function','SnapshotDigest is required')
+		local session=newSnapshotSession()
+		Cleanup();USSI.Running=nil
+		return session
+	end
+	assert(not OPTIONS.ChunkSink or not OPTIONS.Binary,'ChunkSink supports XML only')
 	local old_gethiddenproperty
 	if OPTIONS.IgnoreSpecialProperties and gethiddenproperty then
 		old_gethiddenproperty = gethiddenproperty
