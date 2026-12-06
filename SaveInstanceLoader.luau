@@ -1576,8 +1576,13 @@ local function exportWithPolicy(input, registerRestore,control)
     options.CancelToken=nil
     if control.Token then options.RegisterCleanup=registerRestore end
     local quality=options.Quality
-    assert(quality==nil or quality=='High' or quality=='Low','Quality must be High or Low')
+    assert(quality==nil or quality=='High' or quality=='Low' or quality=='Standard','Invalid export profile')
     assert(not quality or not options.Binary,'Quality profiles currently support XML exports only')
+    local singleSnapshot=quality=='Standard'
+    if singleSnapshot then
+        quality=nil;options.StreamScan=false;options.MaximizeGraphicsQuality=false
+        log('Option 3: one current-client export; no region capture or graphics changes.')
+    end
     options.Quality=nil
     local outputComplete=options.OnOutputComplete;options.OnOutputComplete=nil
     assert(outputComplete==nil or type(outputComplete)=='function','OnOutputComplete must be a function')
@@ -1778,7 +1783,7 @@ local function exportWithPolicy(input, registerRestore,control)
         elseif quality=='High' then error('High quality requires verified streaming file writes.') end
     end
     if not streamScan and maximizeQuality then maximizeGraphicsQuality(qualityWait, registerRestore) end
-    if wholePlace then
+    if wholePlace and not singleSnapshot then
         local workspace = game:GetService("Workspace")
         local readable, streaming = pcall(function() return workspace.StreamingEnabled end)
         if readable and streaming then
@@ -1887,4 +1892,4 @@ return function(options)
     if control:IsCancelled() then return nil,{Cancelled=true,CleanupFailures=failures} end
     if not ok then error(result,0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true, NativeOption1 = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true, NativeOption1 = true, SingleSnapshot = true }

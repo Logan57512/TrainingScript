@@ -70,7 +70,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport and capabilities.NativeOption1,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport and capabilities.NativeOption1 and capabilities.SingleSnapshot,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -94,8 +94,8 @@ local function chooseQuality()
     assert(not parent:FindFirstChild('_WorldExportQuality'),'An export option chooser is already open.')
     local gui=Instance.new('ScreenGui');gui.Name='_WorldExportQuality';gui.ResetOnSpawn=false;gui.DisplayOrder=1000
     local panel=Instance.new('Frame');panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5)
-    panel.Size=UDim2.fromScale(.82,.56);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
-    local constraint=Instance.new('UISizeConstraint');constraint.MaxSize=Vector2.new(620,390);constraint.MinSize=Vector2.new(280,260);constraint.Parent=panel
+    panel.Size=UDim2.fromScale(.82,.68);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
+    local constraint=Instance.new('UISizeConstraint');constraint.MaxSize=Vector2.new(620,460);constraint.MinSize=Vector2.new(280,340);constraint.Parent=panel
     local corner=Instance.new('UICorner');corner.CornerRadius=UDim.new(0,14);corner.Parent=panel
     local function label(text,y,height,size)
         local item=Instance.new('TextLabel');item.BackgroundTransparency=1;item.Text=text;item.TextWrapped=true
@@ -104,19 +104,20 @@ local function chooseQuality()
         return item
     end
     label('Export option',.05,.12,24)
-    label('Option 1: earlier export method.\nOption 2: current alternate method.',.20,.24,16)
+    label('Option 1: earlier method.\nOption 2: alternate method.\nOption 3: single snapshot.',.18,.18,16)
     local event=Instance.new('BindableEvent');local selected,finished
-    local function button(text,x,color,value)
+    local function button(text,x,color,value,y,width)
         local item=Instance.new('TextButton');item.Text=text;item.TextSize=18;item.Font=Enum.Font.GothamMedium
-        item.TextColor3=Color3.new(1,1,1);item.BackgroundColor3=color;item.Position=UDim2.fromScale(x,.53)
-        item.Size=UDim2.fromScale(.42,.18);item.Parent=panel
+        item.TextColor3=Color3.new(1,1,1);item.BackgroundColor3=color;item.Position=UDim2.fromScale(x,y or .42)
+        item.Size=UDim2.fromScale(width or .42,.16);item.Parent=panel
         local round=Instance.new('UICorner');round.CornerRadius=UDim.new(0,9);round.Parent=item
         item.Activated:Connect(function() if not finished then finished=true;selected=value;event:Fire() end end)
     end
     button('Option 1',.06,Color3.fromRGB(56,98,189),'High')
     button('Option 2',.52,Color3.fromRGB(57,128,104),'Low')
+    button('Option 3',.06,Color3.fromRGB(92,104,125),'Standard',.61,.88)
     local cancel=Instance.new('TextButton');cancel.BackgroundTransparency=1;cancel.Text='Cancel';cancel.TextSize=16
-    cancel.TextColor3=Color3.fromRGB(185,190,203);cancel.Position=UDim2.fromScale(.3,.78);cancel.Size=UDim2.fromScale(.4,.12);cancel.Parent=panel
+    cancel.TextColor3=Color3.fromRGB(185,190,203);cancel.Position=UDim2.fromScale(.3,.81);cancel.Size=UDim2.fromScale(.4,.15);cancel.Parent=panel
     cancel.Activated:Connect(function() if not finished then finished=true;event:Fire() end end)
     gui.Parent=parent
     if not finished then event.Event:Wait() end
@@ -137,6 +138,8 @@ if selectedQuality then
         STREAM_SCAN.RequestTimeout=.75;STREAM_SCAN.EmptyProbes=2
         STREAM_SCAN.MaxStops=48;STREAM_SCAN.MaxRequests=48;STREAM_SCAN.MaxDuration=90
         MAXIMIZE_GRAPHICS_QUALITY=false
+    elseif selectedQuality=='Standard' then
+        REQUEST_REGIONS=false;MAXIMIZE_GRAPHICS_QUALITY=false
     else
         -- Native baseline: bcdec51, published 2026-12-04 at 9:07 PM Central.
         -- The STREAM_SCAN defaults above are that baseline's settings.
