@@ -1,0 +1,4175 @@
+--[[
+    Aether Tower Defense - Auto Farm & Macro Recorder
+    Designed for AetherTowerDefense.rbxlx (Roblox Studio / Client)
+
+    Features:
+    - Compact mobile-friendly multi-tab native Roblox UI (Farm, Record, Saved, Config)
+    - Speed-independent Macro Recording & Playback via TimeService:Now() (1x normalized clock)
+    - Exact ordered execution (Place, Upgrade, Target Mode, Sell, Active Skills) with cash & validation waits
+    - Uses game's PlaceValidator, TowerClient, TowerUtils, TowerAssets, and Net.TowerService directly
+    - Short stage labeling: C1Normal, C1Hard, C1Expert, C1Extreme, RaidNormal, RaidHard, Endless
+    - Displays each gameplay's 1x base completion time cleanly alongside its name
+    - Reliable Auto Replay (handles GameEnding, GameOver, ResultUI screen detection, and retries)
+    - FPS Cap setting (0 = disabled/uncapped, 10-30 recommended for overnight AFK)
+    - Anti-AFK (LocalPlayer.Idled + periodic safe keep-alive)
+    - Autosave settings & gameplays (file persistence if available + LocalPlayer attributes + JSON Export/Import)
+]]
+
+local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterPlayer = game:GetService("StarterPlayer")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+
+local VirtualUser = nil
+pcall(function()
+	VirtualUser = game:GetService("VirtualUser")
+end)
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	return
+end
+
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 20)
+if not PlayerGui then
+	return
+end
+
+local EXISTING_GUI_NAME = "AetherTD_AutoFarmUI"
+local existingGui = PlayerGui:FindFirstChild(EXISTING_GUI_NAME)
+if existingGui then
+	existingGui:Destroy()
+end
+
+if _G.__AetherTD_AutoFarmCleanup then
+	pcall(_G.__AetherTD_AutoFarmCleanup)
+	_G.__AetherTD_AutoFarmCleanup = nil
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 1. GAME SERVICE & MODULE BINDINGS
+-- ════════════════════════════════════════════════════════════════════
+
+local MapFolder = workspace:WaitForChild("Map", 60)
+if MapFolder then
+	local deadline = os.clock() + 60
+	while (MapFolder:GetAttribute("MapReady") ~= true or MapFolder:GetAttribute("GameplayReady") ~= true) and os.clock() < deadline do
+		task.wait(0.15)
+	end
+end
+
+local ServiceRegistry = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Modules"):WaitForChild("Core"):WaitForChild("ServiceRegistry"))
+do
+	local deadline = os.clock() + 30
+	while not ServiceRegistry._isStarted and os.clock() < deadline do
+		task.wait(0.1)
+	end
+end
+
+local function safeGetService(name: string): any
+	local ok, svc = pcall(function()
+		return ServiceRegistry:GetService(name)
+	end)
+	return if ok then svc else nil
+end
+
+local TowerClient = safeGetService("TowerClient") or require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient)
+local EnemyClient = safeGetService("EnemyClient") or require(ReplicatedStorage.Shared.Services.Entities.EnemyService.EnemyClient)
+local TimeService = safeGetService("TimeService") or require(ReplicatedStorage.Shared.Services.System.TimeService)
+local EconomyService = safeGetService("EconomyService") or require(ReplicatedStorage.Shared.Services.System.EconomyService)
+local GameClient = safeGetService("GameClient") or require(ReplicatedStorage.Shared.Services.System.GameClient)
+
+local Net = require(ReplicatedStorage.Shared.Net)
+local ClientSignals = require(StarterPlayer.StarterPlayerScripts.Client.ClientSignals)
+local TowerData = require(ReplicatedStorage.Settings.Data.TowerData)
+local MapData = require(ReplicatedStorage.Settings.Data.MapData)
+local TowerUtils = require(ReplicatedStorage.Shared.Modules.Utils.TowerUtils)
+local TowerAssets = require(ReplicatedStorage.Shared.Modules.Utils.TowerAssets)
+local PlaceValidator = require(ReplicatedStorage.Shared.Services.Entities.TowerService.Utils.PlaceValidator)
+local TowerSkills = require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient.TowerSkills)
+local GamePassBenefits = require(ReplicatedStorage.Shared.Modules.Core.GamePassBenefits)
+local TowerStatCalculator = require(ReplicatedStorage.Shared.Modules.Core.Tower.TowerStatCalculator)
+local GetPath = require(ReplicatedStorage.Shared.Modules.Core.GetPath)
+
+-- ════════════════════════════════════════════════════════════════════
+-- 2. OPTIONAL CLIENT CAPABILITIES & AUTOSAVE STORAGE
+-- ════════════════════════════════════════════════════════════════════
+
+local STORAGE_FOLDER = "AetherTD_AutoFarm"
+local SETTINGS_FILE = STORAGE_FOLDER .. "/settings.json"
+local GAMEPLAYS_FILE = STORAGE_FOLDER .. "/gameplays.json"
+local ATTR_SETTINGS = "AetherTD_AF_Settings"
+local ATTR_GAMEPLAYS = "AetherTD_AF_Gameplays"
+
+local _env = if type(getfenv) == "function" then getfenv(0) else {}
+local fnWritefile = if type(_env.writefile) == "function" then _env.writefile else nil
+local fnReadfile = if type(_env.readfile) == "function" then _env.readfile else nil
+local fnIsfile = if type(_env.isfile) == "function" then _env.isfile else nil
+local fnIsfolder = if type(_env.isfolder) == "function" then _env.isfolder else nil
+local fnMakefolder = if type(_env.makefolder) == "function" then _env.makefolder else nil
+local fnSetclipboard = if type(_env.setclipboard) == "function" then _env.setclipboard else nil
+local fnSetFpsCap = if type(_env.setfpscap) == "function"
+	then _env.setfpscap
+	elseif type(_env.set_fps_cap) == "function" then _env.set_fps_cap
+	else nil
+local sharedStore = if type(_env.shared) == "table" then _env.shared else nil
+
+local hasFileIO = fnWritefile ~= nil and fnReadfile ~= nil and fnIsfile ~= nil
+
+local function ensureFolder()
+	if not hasFileIO or not fnIsfolder or not fnMakefolder then
+		return
+	end
+	pcall(function()
+		if not fnIsfolder(STORAGE_FOLDER) then
+			fnMakefolder(STORAGE_FOLDER)
+		end
+	end)
+end
+
+local function saveRawData(filePath: string, attrName: string, data: any): boolean
+	local okEncode, encoded = pcall(function()
+		return HttpService:JSONEncode(data)
+	end)
+	if not okEncode or type(encoded) ~= "string" then
+		return false
+	end
+
+	pcall(function()
+		LocalPlayer:SetAttribute(attrName, encoded)
+	end)
+	if sharedStore then
+		sharedStore[attrName] = encoded
+	end
+
+	if hasFileIO and fnWritefile then
+		ensureFolder()
+		local okWrite = pcall(fnWritefile, filePath, encoded)
+		return okWrite
+	end
+	return true
+end
+
+local function loadRawData(filePath: string, attrName: string): any?
+	local raw: string? = nil
+
+	if hasFileIO and fnIsfile and fnReadfile then
+		local okRead, content = pcall(function()
+			if fnIsfile(filePath) then
+				return fnReadfile(filePath)
+			end
+			return nil
+		end)
+		if okRead and type(content) == "string" and #content > 0 then
+			raw = content
+		end
+	end
+
+	if not raw then
+		local attrVal = LocalPlayer:GetAttribute(attrName)
+		if type(attrVal) == "string" and #attrVal > 0 then
+			raw = attrVal
+		elseif sharedStore and type(sharedStore[attrName]) == "string" then
+			raw = sharedStore[attrName]
+		end
+	end
+
+	if not raw then
+		return nil
+	end
+
+	local okDecode, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if okDecode and type(decoded) == "table" then
+		return decoded
+	end
+	return nil
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 3. STATE & SETTINGS
+-- ════════════════════════════════════════════════════════════════════
+
+local DEFAULT_SETTINGS = {
+	autoSave = true,
+	autoFarmEnabled = false,
+	autoMatchStage = true,
+	selectedGameplay = "",
+	autoReady = true,
+	readyDelay = 1.0,
+	autoSkipWave = true,
+	skipDelay = 0.5,
+	autoReplayWin = true,
+	autoReplayLoss = true,
+	replayDelay = 2.0,
+	autoSpeed = 2, -- 0 = Off, 1, 1.5, 2
+	autoSkills = false,
+	endlessRestartWave = 0, -- 0 = disabled
+	autoRecordNextMatch = false,
+	overwriteExistingLabel = true,
+	antiAfk = true,
+	antiAfkInterval = 45,
+	fpsCap = 0, -- 0 = disabled/uncapped
+	bossAutoSellEnabled = false,
+	bossSlot1 = false,
+	bossSlot2 = false,
+	bossSlot3 = false,
+	bossSlot4 = false,
+	bossSlot5 = false,
+	bossWaitLastWave = true,
+	bossFallbackAlpha = 0.72,
+	bossAutoUpgrade = true,
+	bossPlaceMode = "SoldCount", -- "SoldCount" or "MaxAllowed"
+	uiMinimized = false,
+	toggleKey = "RightShift",
+}
+
+local Settings: { [string]: any } = {}
+for k, v in pairs(DEFAULT_SETTINGS) do
+	Settings[k] = v
+end
+
+local Gameplays: { [string]: any } = {}
+
+local function loadAllSaved()
+	local savedSettings = loadRawData(SETTINGS_FILE, ATTR_SETTINGS)
+	if type(savedSettings) == "table" then
+		for k, v in pairs(DEFAULT_SETTINGS) do
+			if savedSettings[k] ~= nil and typeof(savedSettings[k]) == typeof(v) then
+				Settings[k] = savedSettings[k]
+			end
+		end
+	end
+
+	local savedGameplays = loadRawData(GAMEPLAYS_FILE, ATTR_GAMEPLAYS)
+	if type(savedGameplays) == "table" then
+		Gameplays = savedGameplays
+	end
+end
+
+loadAllSaved()
+
+local savePendingSettings = false
+local savePendingGameplays = false
+local lastSaveLabel = if hasFileIO then "File" else "Session"
+
+local function persistSettings(force: boolean?)
+	if not Settings.autoSave and not force then
+		return
+	end
+	if savePendingSettings and not force then
+		return
+	end
+	savePendingSettings = true
+	task.delay(if force then 0 else 0.25, function()
+		savePendingSettings = false
+		saveRawData(SETTINGS_FILE, ATTR_SETTINGS, Settings)
+	end)
+end
+
+local function persistGameplays(force: boolean?)
+	if not Settings.autoSave and not force then
+		return
+	end
+	if savePendingGameplays and not force then
+		return
+	end
+	savePendingGameplays = true
+	task.delay(if force then 0 else 0.25, function()
+		savePendingGameplays = false
+		saveRawData(GAMEPLAYS_FILE, ATTR_GAMEPLAYS, Gameplays)
+	end)
+end
+
+local function applyFpsCap(fps: number)
+	local target = math.clamp(math.floor((tonumber(fps) or 0) + 0.5), 0, 240)
+	Settings.fpsCap = target
+	if fnSetFpsCap then
+		pcall(fnSetFpsCap, target)
+	end
+end
+
+if Settings.fpsCap > 0 then
+	applyFpsCap(Settings.fpsCap)
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 4. GAME HELPERS
+-- ════════════════════════════════════════════════════════════════════
+
+local function getCurrentMapAndDifficulty(): (string, string)
+	local mapName = ReplicatedStorage:GetAttribute("SelectedMap")
+	if type(mapName) ~= "string" or mapName == "" then
+		mapName = if MapFolder then MapFolder:GetAttribute("SelectedMap") else nil
+	end
+	if type(mapName) ~= "string" or mapName == "" then
+		mapName = "Chapter 1"
+	end
+
+	local diff = ReplicatedStorage:GetAttribute("SelectedDifficulty")
+	if type(diff) ~= "string" or diff == "" then
+		diff = if MapFolder then MapFolder:GetAttribute("SelectedDifficulty") else nil
+	end
+	if type(diff) ~= "string" or diff == "" then
+		diff = GameClient.SelectedDifficulty or "Normal"
+	end
+
+	return mapName, diff
+end
+
+local function formatGameplayLabel(mapName: string, difficulty: string): string
+	local cleanDiff = string.gsub(difficulty or "Normal", "%s+", "")
+	local mapInfo = MapData[mapName]
+	local mode = if mapInfo then mapInfo.Mode else nil
+
+	local chapterNum = string.match(mapName, "^Chapter%s*(%d+)$")
+	if chapterNum then
+		return ("C%s%s"):format(chapterNum, cleanDiff)
+	end
+
+	if mode == "Endless" or string.find(string.lower(mapName), "endless", 1, true) then
+		if cleanDiff == "" or cleanDiff == "Normal" then
+			return "Endless"
+		end
+		return ("Endless%s"):format(cleanDiff)
+	end
+
+	if mode == "Raid" or string.find(string.lower(mapName), "raid", 1, true) then
+		return ("Raid%s"):format(cleanDiff)
+	end
+
+	local compactMap = string.gsub(mapName, "%s+", "")
+	return ("%s%s"):format(compactMap, cleanDiff)
+end
+
+local function formatTime(seconds: number?): string
+	local s = math.max(0, math.floor((seconds or 0) + 0.5))
+	local h = math.floor(s / 3600)
+	local m = math.floor((s % 3600) / 60)
+	local sec = s % 60
+	if h > 0 then
+		return string.format("%02d:%02d:%02d", h, m, sec)
+	end
+	return string.format("%02d:%02d", m, sec)
+end
+
+local function formatClockPrecise(seconds: number?): string
+	local val = math.max(0, seconds or 0)
+	local m = math.floor(val / 60)
+	local sec = val - m * 60
+	return string.format("%02d:%05.2f", m, sec)
+end
+
+local function getClockNow(): number
+	local ok, t = pcall(function()
+		return TimeService:Now()
+	end)
+	if ok and type(t) == "number" then
+		return t
+	end
+	return os.clock()
+end
+
+local function getCash(): number
+	local ok, c = pcall(function()
+		return EconomyService.GetCash(LocalPlayer)
+	end)
+	if ok and type(c) == "number" then
+		return c
+	end
+	local ls = LocalPlayer:FindFirstChild("leaderstats")
+	local cashVal = ls and ls:FindFirstChild("Cash")
+	return if cashVal and cashVal:IsA("IntValue") then cashVal.Value else 0
+end
+
+local function fetchLoadoutAndOwned(): ({ [string]: any }, { [string]: any })
+	local loadout = {}
+	local owned = {}
+
+	local okL, resL = pcall(function()
+		local okA, val = Net.DataService.GetDataValue.Invoke("Loadout"):await()
+		return if okA then val else nil
+	end)
+	if okL and type(resL) == "table" then
+		loadout = resL
+	end
+
+	local okO, resO = pcall(function()
+		local okA, val = Net.DataService.GetDataValue.Invoke("OwnedTowers"):await()
+		return if okA then val else nil
+	end)
+	if okO and type(resO) == "table" then
+		owned = resO
+	end
+
+	return loadout, owned
+end
+
+local function resolveTowerInLoadout(towerName: string, preferredKey: string?): (string?, number?, any?)
+	local loadout, owned = fetchLoadoutAndOwned()
+	local slotMatchKey: string? = nil
+	local slotMatchNum: number? = nil
+
+	for slotIdx = 1, 5 do
+		local entry = loadout[tostring(slotIdx)] or loadout[slotIdx]
+		if type(entry) == "table" then
+			local eName = entry.Name or entry.towerName
+			local eKey = TowerUtils.NormalizeKey(entry.Key or entry.towerKey)
+			if eName == towerName and eKey then
+				if preferredKey and eKey == preferredKey then
+					local ownedData = TowerUtils.GetOwned(owned, towerName, eKey)
+					return eKey, slotIdx, ownedData
+				end
+				if not slotMatchKey then
+					slotMatchKey = eKey
+					slotMatchNum = slotIdx
+				end
+			end
+		end
+	end
+
+	if slotMatchKey then
+		local ownedData = TowerUtils.GetOwned(owned, towerName, slotMatchKey)
+		return slotMatchKey, slotMatchNum, ownedData
+	end
+
+	if preferredKey then
+		local norm = TowerUtils.NormalizeKey(preferredKey)
+		if norm then
+			local ownedData = TowerUtils.GetOwned(owned, towerName, norm)
+			if ownedData then
+				return norm, nil, ownedData
+			end
+		end
+	end
+
+	return nil, nil, nil
+end
+
+local function getUpgradeCost(towerName: string, currentLevel: number, towerData: any?): number?
+	if towerData and towerData.NextStats and type(towerData.NextStats.Cost) == "number" then
+		return towerData.NextStats.Cost
+	end
+	local cfg = TowerData.ByName[towerName]
+	if cfg and cfg.Stats and cfg.Stats[currentLevel + 1] then
+		return cfg.Stats[currentLevel + 1].Cost
+	end
+	return nil
+end
+
+local function getMaxLevel(towerName: string, towerData: any?): number
+	if towerData and type(towerData.MaxUpgrade) == "number" then
+		return towerData.MaxUpgrade
+	end
+	local okCalc, calcMax = pcall(function()
+		return TowerStatCalculator.GetMaxUpgrade(towerName, towerData and towerData.ArtifactEnabled == true)
+	end)
+	if okCalc and type(calcMax) == "number" and calcMax >= 0 then
+		return calcMax
+	end
+	local cfg = TowerData.ByName[towerName]
+	if not cfg or not cfg.Stats then
+		return 0
+	end
+	local maxLvl = 0
+	while cfg.Stats[maxLvl + 1] do
+		maxLvl += 1
+	end
+	return maxLvl
+end
+
+local function getMaxUpgradeRange(towerName: string, ownedData: any?): number
+	local resolvedOwned = ownedData
+	if not resolvedOwned then
+		local _, _, fetchedOwned = resolveTowerInLoadout(towerName, nil)
+		resolvedOwned = fetchedOwned
+	end
+	local artifactEnabled = resolvedOwned ~= nil and resolvedOwned.ArtifactEnabled == true
+	local maxUpgrade = getMaxLevel(towerName, if resolvedOwned then { ArtifactEnabled = artifactEnabled } else nil)
+
+	local okCalc, stats = pcall(function()
+		return TowerStatCalculator.Calculate(towerName, maxUpgrade, resolvedOwned, true, artifactEnabled)
+	end)
+	if okCalc and type(stats) == "table" and type(stats.Range) == "number" and stats.Range > 0 then
+		return stats.Range
+	end
+
+	local cfg = TowerData.ByName[towerName]
+	if not cfg or not cfg.Stats then
+		return 12
+	end
+	local bestRange = 0
+	for upg = 0, maxUpgrade do
+		local st = cfg.Stats[upg]
+		if st and type(st.Range) == "number" and st.Range > bestRange then
+			bestRange = st.Range
+		end
+	end
+	return if bestRange > 0 then bestRange else 12
+end
+
+-- Detects whether the native ResultUI (Victory/Defeat) screen is currently open
+local function findResultScreenState(): (boolean, boolean?)
+	if GameClient.IsGameStarted then
+		return false, nil
+	end
+	for _, gui in ipairs(PlayerGui:GetChildren()) do
+		if gui:IsA("ScreenGui") and gui.Name ~= EXISTING_GUI_NAME then
+			local resultUI = gui:FindFirstChild("ResultUI", true)
+			if resultUI and resultUI:IsA("GuiObject") then
+				local main = resultUI:FindFirstChild("Main")
+				local replayBtn = main and main:FindFirstChild("ReplayButton")
+				local vpY = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.Y or 2000
+				local onScreen = resultUI.Visible
+					and resultUI.Position.Y.Scale < 0.9
+					and resultUI.AbsolutePosition.Y < (vpY - 20)
+				if onScreen and replayBtn and replayBtn:IsA("GuiObject") and replayBtn.Visible then
+					local frame = resultUI:FindFirstChild("Frame")
+					local isWin: boolean? = nil
+					if frame and frame:IsA("Frame") then
+						-- Victory is green (G > R), Defeat is red (R > G)
+						isWin = frame.BackgroundColor3.G > frame.BackgroundColor3.R
+					end
+					return true, isWin
+				end
+			end
+		end
+	end
+	return false, nil
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 5. MATCH LIFECYCLE, RECORDING & PLAYBACK ENGINE
+-- ════════════════════════════════════════════════════════════════════
+
+local alive = true
+local activeTabName = "Farm"
+local Connections: { RBXScriptConnection } = {}
+local MatchState = {
+	inMatch = false,
+	wave = 0,
+	matchStartClock = getClockNow(),
+	waitingForWave1 = true,
+	gameOver = false,
+	lastOutcomeWin = nil :: boolean?,
+	replayRequestedAt = 0,
+	replayGeneration = 0,
+}
+
+local Recorder = {
+	isRecording = false,
+	isPaused = false,
+	startClock = 0,
+	steps = {} :: { any },
+	actionBatch = nil :: any,
+	nextBatchId = 0,
+	towerIdToSeq = {} :: { [number]: number },
+	lastKnownLevel = {} :: { [number]: number },
+	lastKnownTarget = {} :: { [number]: string },
+	nextSeqId = 1,
+	targetMap = "",
+	targetDiff = "",
+	targetLabel = "",
+	actionLogs = {} :: { string },
+}
+
+-- Batches retain concurrency across a recorded Sell & Move operation.
+local function appendRecordedStep(step: any)
+	local batch = Recorder.actionBatch
+	if batch then
+		step.batchId = batch.id
+		step.batchPhase = batch.phase
+	end
+	table.insert(Recorder.steps, step)
+end
+
+local PlayerRuntime = {
+	running = false,
+	paused = false,
+	thread = nil :: thread?,
+	workers = {} :: { thread },
+	currentStepIdx = 0,
+	completedSteps = 0,
+	totalSteps = 0,
+	statusText = "Idle",
+	activeLabel = "",
+	seqToTowerId = {} :: { [number]: number },
+}
+
+local THEME = {
+	Bg = Color3.fromRGB(16, 19, 28),
+	Panel = Color3.fromRGB(23, 28, 41),
+	Card = Color3.fromRGB(31, 37, 54),
+	CardAlt = Color3.fromRGB(26, 31, 46),
+	Stroke = Color3.fromRGB(54, 64, 92),
+	Accent = Color3.fromRGB(78, 195, 255),
+	AccentSoft = Color3.fromRGB(36, 86, 128),
+	Good = Color3.fromRGB(72, 212, 132),
+	Warn = Color3.fromRGB(246, 184, 72),
+	Danger = Color3.fromRGB(238, 86, 98),
+	Text = Color3.fromRGB(240, 244, 255),
+	SubText = Color3.fromRGB(154, 166, 194),
+	FontBold = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold),
+	FontMed = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Medium),
+	FontReg = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Regular),
+}
+
+local UIHooks = {
+	refreshStatus = nil :: (() -> ())?,
+	refreshRecorder = nil :: (() -> ())?,
+	refreshGameplays = nil :: (() -> ())?,
+	refreshBoss = nil :: (() -> ())?,
+	notify = nil :: ((string, Color3?) -> ())?,
+}
+
+local function notify(msg: string, color: Color3?)
+	if UIHooks.notify then
+		UIHooks.notify(msg, color)
+	end
+end
+
+local function getRelativeClock(): number
+	if MatchState.wave <= 0 then
+		return 0
+	end
+	return math.max(0, getClockNow() - MatchState.matchStartClock)
+end
+
+local function pushRecorderLog(text: string)
+	table.insert(Recorder.actionLogs, 1, text)
+	if #Recorder.actionLogs > 12 then
+		table.remove(Recorder.actionLogs)
+	end
+	if UIHooks.refreshRecorder then
+		UIHooks.refreshRecorder()
+	end
+end
+
+local function makeUniqueLabel(baseLabel: string): string
+	if Settings.overwriteExistingLabel or not Gameplays[baseLabel] then
+		return baseLabel
+	end
+	local idx = 2
+	while Gameplays[("%s_%d"):format(baseLabel, idx)] do
+		idx += 1
+	end
+	return ("%s_%d"):format(baseLabel, idx)
+end
+
+local function startRecording()
+	local mapName, diff = getCurrentMapAndDifficulty()
+	Recorder.isRecording = true
+	Recorder.isPaused = false
+	Recorder.steps = {}
+	Recorder.actionBatch = nil
+	Recorder.towerIdToSeq = {}
+	Recorder.lastKnownLevel = {}
+	Recorder.lastKnownTarget = {}
+	Recorder.nextSeqId = 1
+	Recorder.actionLogs = {}
+	Recorder.targetMap = mapName
+	Recorder.targetDiff = diff
+	Recorder.targetLabel = formatGameplayLabel(mapName, diff)
+	Recorder.startClock = if MatchState.wave > 0 then MatchState.matchStartClock else getClockNow()
+
+	local existingIds = {}
+	for towerId, data in pairs(TowerClient.ActiveTowers) do
+		if type(data) == "table" and data.Owner == LocalPlayer then
+			table.insert(existingIds, towerId)
+		end
+	end
+	table.sort(existingIds)
+	for _, towerId in ipairs(existingIds) do
+		local data = TowerClient.ActiveTowers[towerId]
+		local seqId = Recorder.nextSeqId
+		Recorder.nextSeqId += 1
+		Recorder.towerIdToSeq[towerId] = seqId
+		Recorder.lastKnownLevel[towerId] = data.Level or 0
+		Recorder.lastKnownTarget[towerId] = data.Target or "First"
+
+		local pos = data.Position
+		if not pos and data.Model then
+			pos = data.Model:GetPivot().Position
+		end
+		if pos then
+			local key = resolveTowerInLoadout(data.Name, nil)
+			appendRecordedStep({
+				type = "Place",
+				seqId = seqId,
+				towerName = data.Name,
+				towerKey = key,
+				x = pos.X,
+				y = pos.Y,
+				z = pos.Z,
+				t = 0,
+				wave = MatchState.wave,
+				preWave = MatchState.wave <= 0,
+			})
+			pushRecorderLog(("[00:00.00] Place #%d %s"):format(seqId, data.Name))
+			for lvl = 1, (data.Level or 0) do
+				appendRecordedStep({
+					type = "Upgrade",
+					seqId = seqId,
+					towerName = data.Name,
+					toLevel = lvl,
+					t = 0,
+					wave = MatchState.wave,
+					preWave = MatchState.wave <= 0,
+				})
+			end
+		end
+	end
+
+	notify(("Recording: %s"):format(Recorder.targetLabel), Color3.fromRGB(255, 110, 110))
+	if UIHooks.refreshRecorder then
+		UIHooks.refreshRecorder()
+	end
+end
+
+local function canExtendFromPlayback(): boolean
+	if Recorder.isRecording or PlayerRuntime.completedSteps <= 0 or PlayerRuntime.activeLabel == "" then
+		return false
+	end
+	local rec = Gameplays[PlayerRuntime.activeLabel]
+	return rec ~= nil and type(rec.steps) == "table" and #rec.steps > 0
+end
+
+local stopPlayback: (string?) -> ()
+local recordPlaceTower: (number, any) -> ()
+
+local function extendRecordingFromPlayback()
+	if not canExtendFromPlayback() then
+		notify("No replayed steps to extend yet!", THEME.Warn)
+		return
+	end
+	local srcRec = Gameplays[PlayerRuntime.activeLabel]
+	local mapName, diff = getCurrentMapAndDifficulty()
+
+	-- Stop playback cleanly without clearing PlayerRuntime.seqToTowerId
+	Settings.autoFarmEnabled = false
+	stopPlayback("Extending in REC")
+
+	Recorder.isRecording = true
+	Recorder.isPaused = false
+	Recorder.steps = {}
+	Recorder.actionBatch = nil
+	Recorder.towerIdToSeq = {}
+	Recorder.lastKnownLevel = {}
+	Recorder.lastKnownTarget = {}
+	Recorder.actionLogs = {}
+	Recorder.targetMap = mapName
+	Recorder.targetDiff = diff
+	Recorder.targetLabel = formatGameplayLabel(mapName, diff)
+	Recorder.startClock = if MatchState.wave > 0 then MatchState.matchStartClock else getClockNow()
+
+	local maxSeq = 0
+	local count = math.min(PlayerRuntime.completedSteps, #srcRec.steps)
+	for i = 1, count do
+		local st = srcRec.steps[i]
+		local copy = {}
+		for k, v in pairs(st) do
+			copy[k] = v
+		end
+		table.insert(Recorder.steps, copy)
+		if type(st.batchId) == "number" then
+			Recorder.nextBatchId = math.max(Recorder.nextBatchId, st.batchId)
+		end
+		if type(st.seqId) == "number" and st.seqId > maxSeq then
+			maxSeq = st.seqId
+		end
+	end
+	Recorder.nextSeqId = maxSeq + 1
+
+	-- Preserve seqId <-> live towerId links so Boss End-Path sells/upgrades map cleanly
+	for seqId, towerId in pairs(PlayerRuntime.seqToTowerId) do
+		local tData = TowerClient.ActiveTowers[towerId]
+		if type(tData) == "table" and tData.Owner == LocalPlayer then
+			Recorder.towerIdToSeq[towerId] = seqId
+			Recorder.lastKnownLevel[towerId] = tData.Level or 0
+			Recorder.lastKnownTarget[towerId] = tData.Target or "First"
+		end
+	end
+
+	-- Snapshot any extra towers placed manually during this match
+	local extraIds = {}
+	for towerId, tData in pairs(TowerClient.ActiveTowers) do
+		if type(tData) == "table" and tData.Owner == LocalPlayer and not Recorder.towerIdToSeq[towerId] then
+			table.insert(extraIds, towerId)
+		end
+	end
+	table.sort(extraIds)
+	for _, towerId in ipairs(extraIds) do
+		recordPlaceTower(towerId, TowerClient.ActiveTowers[towerId])
+	end
+
+	pushRecorderLog(("Extended %s (%d steps)"):format(PlayerRuntime.activeLabel, count))
+	notify(("Extending %s from step %d"):format(Recorder.targetLabel, count), THEME.Good)
+	if UIHooks.refreshRecorder then
+		UIHooks.refreshRecorder()
+	end
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end
+
+local function stopRecording(saveRecord: boolean, overrideBaseTime: number?)
+	if not Recorder.isRecording then
+		return
+	end
+	Recorder.isRecording = false
+	Recorder.isPaused = false
+	Recorder.actionBatch = nil
+
+	if saveRecord and #Recorder.steps > 0 then
+		local baseTime = overrideBaseTime
+		if not baseTime or baseTime <= 0 then
+			baseTime = if MatchState.wave > 0 then math.max(0, getClockNow() - MatchState.matchStartClock) else 0
+		end
+
+		local label = makeUniqueLabel(Recorder.targetLabel ~= "" and Recorder.targetLabel or formatGameplayLabel(getCurrentMapAndDifficulty()))
+		local towerSummaryMap: { [string]: number } = {}
+		for _, step in ipairs(Recorder.steps) do
+			if step.type == "Place" and step.towerName then
+				towerSummaryMap[step.towerName] = (towerSummaryMap[step.towerName] or 0) + 1
+			end
+		end
+
+		Gameplays[label] = {
+			label = label,
+			map = Recorder.targetMap,
+			difficulty = Recorder.targetDiff,
+			baseTime = baseTime,
+			waves = MatchState.wave,
+			steps = Recorder.steps,
+			towers = towerSummaryMap,
+			recordedAt = os.time(),
+		}
+		Settings.selectedGameplay = label
+		persistGameplays(true)
+		persistSettings(true)
+		notify(("Saved %s (%s 1x)"):format(label, formatTime(baseTime)), Color3.fromRGB(95, 225, 145))
+	elseif saveRecord then
+		notify("Recording empty (discarded)", Color3.fromRGB(245, 190, 80))
+	else
+		notify("Recording discarded", Color3.fromRGB(200, 200, 210))
+	end
+
+	if UIHooks.refreshRecorder then
+		UIHooks.refreshRecorder()
+	end
+	if UIHooks.refreshGameplays then
+		UIHooks.refreshGameplays()
+	end
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end
+
+recordPlaceTower = function(towerId: number, data: any)
+	if not Recorder.isRecording or Recorder.isPaused then
+		return
+	end
+	if Recorder.towerIdToSeq[towerId] then
+		return
+	end
+	if type(data) ~= "table" or data.Owner ~= LocalPlayer then
+		return
+	end
+
+	local pos = data.Position
+	if typeof(pos) ~= "Vector3" and data.Model then
+		pos = data.Model:GetPivot().Position
+	end
+	if typeof(pos) ~= "Vector3" then
+		return
+	end
+
+	local seqId = Recorder.nextSeqId
+	Recorder.nextSeqId += 1
+	Recorder.towerIdToSeq[towerId] = seqId
+	Recorder.lastKnownLevel[towerId] = data.Level or 0
+	Recorder.lastKnownTarget[towerId] = data.Target or "First"
+
+	local relT = getRelativeClock()
+	local isPre = MatchState.wave <= 0
+	local key = resolveTowerInLoadout(data.Name, nil)
+
+	appendRecordedStep({
+		type = "Place",
+		seqId = seqId,
+		towerName = data.Name,
+		towerKey = key,
+		x = pos.X,
+		y = pos.Y,
+		z = pos.Z,
+		t = relT,
+		wave = MatchState.wave,
+		preWave = isPre,
+	})
+	pushRecorderLog(("[%s] Place #%d %s"):format(formatClockPrecise(relT), seqId, data.Name))
+end
+
+local function recordUpgradeTower(towerId: number, data: any)
+	if not Recorder.isRecording or Recorder.isPaused then
+		return
+	end
+	if type(data) ~= "table" or data.Owner ~= LocalPlayer then
+		return
+	end
+	if not Recorder.towerIdToSeq[towerId] then
+		recordPlaceTower(towerId, data)
+	end
+	local seqId = Recorder.towerIdToSeq[towerId]
+	if not seqId then
+		return
+	end
+
+	local prevLvl = Recorder.lastKnownLevel[towerId] or 0
+	local newLvl = data.Level or 0
+	if newLvl > prevLvl then
+		local relT = getRelativeClock()
+		local isPre = MatchState.wave <= 0
+		for lvl = prevLvl + 1, newLvl do
+			appendRecordedStep({
+				type = "Upgrade",
+				seqId = seqId,
+				towerName = data.Name,
+				toLevel = lvl,
+				t = relT,
+				wave = MatchState.wave,
+				preWave = isPre,
+			})
+			pushRecorderLog(("[%s] Upg #%d -> Lv.%d"):format(formatClockPrecise(relT), seqId, lvl))
+		end
+		Recorder.lastKnownLevel[towerId] = newLvl
+	end
+
+	local prevTarget = Recorder.lastKnownTarget[towerId] or "First"
+	local newTarget = data.Target or "First"
+	if newTarget ~= prevTarget then
+		Recorder.lastKnownTarget[towerId] = newTarget
+		local relT = getRelativeClock()
+		appendRecordedStep({
+			type = "Target",
+			seqId = seqId,
+			mode = newTarget,
+			t = relT,
+			wave = MatchState.wave,
+			preWave = MatchState.wave <= 0,
+		})
+		pushRecorderLog(("[%s] Target #%d -> %s"):format(formatClockPrecise(relT), seqId, newTarget))
+	end
+end
+
+local function recordSellTower(towerId: number)
+	if not Recorder.isRecording or Recorder.isPaused or MatchState.gameOver then
+		return
+	end
+	local seqId = Recorder.towerIdToSeq[towerId]
+	if not seqId then
+		return
+	end
+	local relT = getRelativeClock()
+	appendRecordedStep({
+		type = "Sell",
+		seqId = seqId,
+		t = relT,
+		wave = MatchState.wave,
+		preWave = MatchState.wave <= 0,
+	})
+	Recorder.towerIdToSeq[towerId] = nil
+	pushRecorderLog(("[%s] Sell #%d"):format(formatClockPrecise(relT), seqId))
+end
+
+local function recordSkillUse(towerId: number, skillName: string)
+	if not Recorder.isRecording or Recorder.isPaused then
+		return
+	end
+	local seqId = Recorder.towerIdToSeq[towerId]
+	if not seqId then
+		return
+	end
+	local relT = getRelativeClock()
+	appendRecordedStep({
+		type = "Skill",
+		seqId = seqId,
+		skillName = skillName,
+		t = relT,
+		wave = MatchState.wave,
+		preWave = MatchState.wave <= 0,
+	})
+	pushRecorderLog(("[%s] Skill #%d %s"):format(formatClockPrecise(relT), seqId, skillName))
+end
+
+local originalUseSkill = TowerSkills and TowerSkills.UseSkill
+if TowerSkills and type(originalUseSkill) == "function" and not table.isfrozen(TowerSkills) then
+	TowerSkills.UseSkill = function(towerId: number, skillName: string)
+		local ok = originalUseSkill(towerId, skillName)
+		if ok then
+			recordSkillUse(towerId, skillName)
+		end
+		return ok
+	end
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 6. REPLAY / AUTO FARM EXECUTION ENGINE
+-- ════════════════════════════════════════════════════════════════════
+
+local function getActiveGameplayRecord(): any?
+	if Settings.autoMatchStage then
+		local autoLabel = formatGameplayLabel(getCurrentMapAndDifficulty())
+		if Gameplays[autoLabel] then
+			return Gameplays[autoLabel]
+		end
+	end
+	if Settings.selectedGameplay ~= "" and Gameplays[Settings.selectedGameplay] then
+		return Gameplays[Settings.selectedGameplay]
+	end
+	return nil
+end
+
+local function placeTowerDirect(step: any, preResolved: { key: string?, ownedData: any? }?): (boolean, number?, string?)
+	local towerName = step.towerName
+	local cfg = TowerData.ByName[towerName]
+	if not cfg then
+		return false, nil, "Invalid tower"
+	end
+
+	local key, ownedData
+	if preResolved and preResolved.key then
+		key = preResolved.key
+		ownedData = preResolved.ownedData
+	else
+		key, _, ownedData = resolveTowerInLoadout(towerName, step.towerKey)
+	end
+	if not key then
+		return false, nil, "Not equipped: " .. tostring(towerName)
+	end
+
+	local radius = TowerAssets.GetPlacementRadius(towerName)
+	if not radius then
+		return false, nil, "Missing radius"
+	end
+
+	local pos = Vector3.new(step.x, step.y, step.z)
+	local checkOk, checkErr = PlaceValidator.CheckSpawn({
+		TowerName = towerName,
+		SpawnPosition = pos,
+		SurfaceHit = nil,
+		BorderRadius = radius,
+		CurrentCash = getCash(),
+		CurrentCount = TowerClient.GetTowerCount(towerName),
+	})
+
+	if not checkOk then
+		return false, nil, checkErr or "Invalid spot"
+	end
+
+	local okInvoke, res = Net.TowerService.SpawnNewTower.Invoke({
+		spawnLocation = pos,
+		towerIndex = cfg.Index,
+		towerKey = key,
+	}):await()
+
+	if not okInvoke or type(res) ~= "table" or not res.TowerId then
+		return false, nil, "Spawn rejected"
+	end
+
+	local towerId = res.TowerId
+	if not TowerClient.ActiveTowers[towerId] then
+		local skinName = res.SkinName or (ownedData and ownedData.Skin)
+		local artifactEnabled = if res.ArtifactEnabled ~= nil then res.ArtifactEnabled else (ownedData and ownedData.ArtifactEnabled == true)
+		local model = TowerClient._CreateTowerModel(towerName, pos, 0, skinName, artifactEnabled)
+		if model then
+			TowerClient.RegisterTower(LocalPlayer, towerId, {
+				towerName = towerName,
+				position = pos,
+				borderData = { x = pos.X, z = pos.Z, r = radius },
+				towerModel = model,
+			})
+		end
+	end
+
+	if Recorder.isRecording and not Recorder.isPaused and TowerClient.ActiveTowers[towerId] then
+		recordPlaceTower(towerId, TowerClient.ActiveTowers[towerId])
+	end
+
+	return true, towerId, nil
+end
+
+stopPlayback = function(reason: string?)
+	for _, worker in ipairs(PlayerRuntime.workers) do
+		pcall(task.cancel, worker)
+	end
+	table.clear(PlayerRuntime.workers)
+	PlayerRuntime.running = false
+	PlayerRuntime.paused = false
+	if PlayerRuntime.thread then
+		pcall(task.cancel, PlayerRuntime.thread)
+		PlayerRuntime.thread = nil
+	end
+	PlayerRuntime.statusText = reason or "Idle"
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end
+
+local function executeReplayStep(step: any, idx: number, total: number): boolean
+	if step.type == "Place" then
+		local cfg = TowerData.ByName[step.towerName]
+		local placeCost = if cfg and cfg.Stats and cfg.Stats[0] then cfg.Stats[0].Cost else 0
+
+		while PlayerRuntime.running and not MatchState.gameOver and getCash() < placeCost do
+			PlayerRuntime.statusText = ("Need $%d (%s)"):format(placeCost, step.towerName)
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+			task.wait(0.15)
+		end
+
+		local placed = false
+		for attempt = 1, 20 do
+			if not PlayerRuntime.running or MatchState.gameOver then
+				break
+			end
+			local ok, towerId, errMsg = placeTowerDirect(step)
+			if ok and towerId then
+				PlayerRuntime.seqToTowerId[step.seqId] = towerId
+				PlayerRuntime.statusText = ("Placed #%d %s (%d/%d)"):format(step.seqId, step.towerName, idx, total)
+				placed = true
+				break
+			end
+			PlayerRuntime.statusText = ("Retry #%d (%s)"):format(attempt, tostring(errMsg))
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+			task.wait(0.25)
+		end
+		if not placed and not MatchState.gameOver then
+			notify(("Failed Place #%d %s"):format(step.seqId, step.towerName), Color3.fromRGB(255, 110, 110))
+			return false
+		end
+
+	elseif step.type == "Upgrade" then
+		local towerId = PlayerRuntime.seqToTowerId[step.seqId]
+		local waitStart = os.clock()
+		while PlayerRuntime.running and not MatchState.gameOver and (not towerId or not TowerClient.ActiveTowers[towerId]) and os.clock() - waitStart < 10 do
+			towerId = PlayerRuntime.seqToTowerId[step.seqId]
+			task.wait(0.1)
+		end
+
+		if towerId and TowerClient.ActiveTowers[towerId] then
+			local tData = TowerClient.ActiveTowers[towerId]
+			local curLvl = tData.Level or 0
+			local targetLvl = step.toLevel or (curLvl + 1)
+			local maxLvl = getMaxLevel(tData.Name, tData)
+
+			if curLvl < targetLvl and curLvl < maxLvl then
+				local cost = getUpgradeCost(tData.Name, curLvl, tData) or 0
+				while PlayerRuntime.running and not MatchState.gameOver and getCash() < cost do
+					PlayerRuntime.statusText = ("Need $%d (Upg #%d)"):format(cost, step.seqId)
+					if UIHooks.refreshStatus then
+						UIHooks.refreshStatus()
+					end
+					task.wait(0.15)
+				end
+
+				if PlayerRuntime.running and not MatchState.gameOver then
+					for _ = 1, 10 do
+						tData = TowerClient.ActiveTowers[towerId]
+						if not tData or (tData.Level or 0) >= targetLvl then
+							break
+						end
+						local okUpg = pcall(function()
+							return TowerClient.RequestUpgrade(towerId)
+						end)
+						if okUpg then
+							task.wait(0.15)
+							if TowerClient.ActiveTowers[towerId] and (TowerClient.ActiveTowers[towerId].Level or 0) >= targetLvl then
+								break
+							end
+						end
+						task.wait(0.25)
+					end
+					PlayerRuntime.statusText = ("Upg #%d Lv.%d (%d/%d)"):format(step.seqId, targetLvl, idx, total)
+				end
+			end
+		end
+		local upgraded = towerId and TowerClient.ActiveTowers[towerId]
+		if not upgraded or (upgraded.Level or 0) < (step.toLevel or 1) then
+			return false
+		end
+
+	elseif step.type == "Target" then
+		local towerId = PlayerRuntime.seqToTowerId[step.seqId]
+		if towerId and TowerClient.ActiveTowers[towerId] then
+			pcall(function()
+				TowerClient.RequestSetTargetMode(towerId, step.mode)
+			end)
+			PlayerRuntime.statusText = ("Target #%d %s (%d/%d)"):format(step.seqId, tostring(step.mode), idx, total)
+		end
+
+	elseif step.type == "Sell" then
+		local towerId = PlayerRuntime.seqToTowerId[step.seqId]
+		if towerId and TowerClient.ActiveTowers[towerId] then
+			local ok = pcall(TowerClient.RequestSell, towerId)
+			local deadline = os.clock() + 3
+			while ok and PlayerRuntime.running and not MatchState.gameOver
+				and TowerClient.ActiveTowers[towerId] and os.clock() < deadline do
+				task.wait(0.03)
+			end
+			if not ok or TowerClient.ActiveTowers[towerId] then
+				return false
+			end
+			PlayerRuntime.seqToTowerId[step.seqId] = nil
+			PlayerRuntime.statusText = ("Sold #%d (%d/%d)"):format(step.seqId, idx, total)
+		end
+
+	elseif step.type == "Skill" then
+		local towerId = PlayerRuntime.seqToTowerId[step.seqId]
+		if towerId and TowerClient.ActiveTowers[towerId] and step.skillName then
+			local waitUntil = os.clock() + 5
+			while PlayerRuntime.running and not MatchState.gameOver and not TowerSkills.CanUseSkill(towerId, step.skillName) and os.clock() < waitUntil do
+				task.wait(0.15)
+			end
+			if PlayerRuntime.running and not MatchState.gameOver and TowerSkills.CanUseSkill(towerId, step.skillName) then
+				pcall(function()
+					TowerSkills.UseSkill(towerId, step.skillName)
+				end)
+				PlayerRuntime.statusText = ("Skill #%d %s (%d/%d)"):format(step.seqId, step.skillName, idx, total)
+			end
+		end
+	end
+	return true
+end
+
+local function startPlayback()
+	if PlayerRuntime.running then
+		return
+	end
+	if MatchState.gameOver then
+		return
+	end
+	local record = getActiveGameplayRecord()
+	if not record or type(record.steps) ~= "table" or #record.steps == 0 then
+		PlayerRuntime.statusText = "No matching macro"
+		if UIHooks.refreshStatus then
+			UIHooks.refreshStatus()
+		end
+		return
+	end
+
+	PlayerRuntime.running = true
+	PlayerRuntime.paused = false
+	PlayerRuntime.activeLabel = record.label or ""
+	PlayerRuntime.totalSteps = #record.steps
+	PlayerRuntime.currentStepIdx = 0
+	PlayerRuntime.completedSteps = 0
+	table.clear(PlayerRuntime.seqToTowerId)
+	PlayerRuntime.statusText = ("Running %s"):format(PlayerRuntime.activeLabel)
+
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+
+	PlayerRuntime.thread = task.spawn(function()
+		local steps = record.steps
+		local idx = 1
+		while idx <= #steps do
+			local step = steps[idx]
+			if not PlayerRuntime.running or not Settings.autoFarmEnabled or MatchState.gameOver then
+				break
+			end
+
+			while PlayerRuntime.paused and PlayerRuntime.running do
+				PlayerRuntime.statusText = ("Paused (%d/%d)"):format(idx - 1, #steps)
+				task.wait(0.2)
+			end
+			if not PlayerRuntime.running or MatchState.gameOver then
+				break
+			end
+
+			PlayerRuntime.currentStepIdx = idx
+
+			if not step.preWave then
+				while PlayerRuntime.running and not MatchState.gameOver and MatchState.wave < 1 do
+					PlayerRuntime.statusText = ("Wait Wave 1 (%d/%d)"):format(idx, #steps)
+					if UIHooks.refreshStatus then
+						UIHooks.refreshStatus()
+					end
+					task.wait(0.15)
+				end
+
+				local targetT = tonumber(step.t) or 0
+				while PlayerRuntime.running and not MatchState.gameOver and getRelativeClock() < targetT do
+					local rem = math.max(0, targetT - getRelativeClock())
+					PlayerRuntime.statusText = ("Step %d/%d in %.1fs"):format(idx, #steps, rem)
+					if UIHooks.refreshStatus then
+						UIHooks.refreshStatus()
+					end
+					task.wait(math.min(0.1, rem))
+				end
+			end
+
+			if not PlayerRuntime.running or MatchState.gameOver then
+				break
+			end
+
+			local lastIdx = idx
+			local batchId = step.batchId
+			if batchId ~= nil and step.batchPhase ~= nil then
+				-- Only an explicit recorded batch may run concurrently.
+				while lastIdx < #steps do
+					local nextStep = steps[lastIdx + 1]
+					if nextStep.batchId ~= batchId or nextStep.batchPhase ~= step.batchPhase then
+						break
+					end
+					lastIdx += 1
+				end
+			elseif batchId == nil and (step.type == "Sell" or step.type == "Place") then
+				-- Older recordings have no batch metadata. Overlap independent actions
+				-- only within a short recorded interval and keep each original timestamp.
+				-- Targets and upgrades stay in their tower’s worker chain.
+				while lastIdx < #steps do
+					local nextStep = steps[lastIdx + 1]
+					local compatible = nextStep.type == step.type or (step.type == "Place"
+						and (nextStep.type == "Target" or nextStep.type == "Upgrade"))
+					if nextStep.batchId ~= nil or not compatible
+						or nextStep.preWave ~= step.preWave or nextStep.wave ~= step.wave
+						or math.abs((tonumber(nextStep.t) or 0) - (tonumber(step.t) or 0)) > 0.2 then
+						break
+					end
+					lastIdx += 1
+				end
+			end
+
+			if lastIdx > idx then
+				-- Each tower has one worker. Its upgrades and targets stay ordered.
+				local chains = {}
+				for actionIndex = idx, lastIdx do
+					local action = steps[actionIndex]
+					local key = action.seqId or ("step" .. actionIndex)
+					chains[key] = chains[key] or {}
+					table.insert(chains[key], { step = action, index = actionIndex })
+				end
+				local pending = 0
+				local failed = false
+				table.clear(PlayerRuntime.workers)
+				for _, chain in pairs(chains) do
+					pending += 1
+					local worker = coroutine.create(function()
+						local ok, result = pcall(function()
+							for _, action in ipairs(chain) do
+								while PlayerRuntime.running and PlayerRuntime.paused do
+									task.wait(0.05)
+								end
+								if not PlayerRuntime.running or MatchState.gameOver then
+									return false
+								end
+								if batchId == nil and not action.step.preWave then
+									while PlayerRuntime.running and not MatchState.gameOver
+										and (PlayerRuntime.paused or getRelativeClock() < (tonumber(action.step.t) or 0)) do
+										task.wait(0.02)
+									end
+								end
+								if not PlayerRuntime.running or MatchState.gameOver then
+									return false
+								end
+								if not executeReplayStep(action.step, action.index, #steps) then
+									return false
+								end
+							end
+							return true
+						end)
+						if not ok then
+							warn("[AetherTD Replay] Batch failed:", result)
+						end
+						failed = failed or not ok or result ~= true
+						pending -= 1
+					end)
+					table.insert(PlayerRuntime.workers, worker)
+					task.spawn(worker)
+				end
+				while pending > 0 and PlayerRuntime.running and not MatchState.gameOver do
+					task.wait(0.02)
+				end
+				if not PlayerRuntime.running or MatchState.gameOver then
+					break
+				end
+				table.clear(PlayerRuntime.workers)
+				if failed then
+					PlayerRuntime.running = false
+					PlayerRuntime.statusText = "Move failed. Replay stopped."
+					break
+				end
+			elseif not executeReplayStep(step, idx, #steps) then
+				PlayerRuntime.running = false
+				PlayerRuntime.statusText = "Action failed. Replay stopped."
+				break
+			end
+
+			PlayerRuntime.completedSteps = lastIdx
+			idx = lastIdx + 1
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+			task.wait(0.05)
+		end
+
+		if PlayerRuntime.running then
+			PlayerRuntime.running = false
+			PlayerRuntime.statusText = ("Done (%d/%d)"):format(#steps, #steps)
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+		end
+	end)
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 7. AUTOMATION HELPERS (Speed, Ready, Skip, Replay, Skills, Anti-AFK)
+-- ════════════════════════════════════════════════════════════════════
+
+local function applyPreferredSpeed()
+	local targetSpeed = Settings.autoSpeed
+	if not targetSpeed or targetSpeed <= 0 then
+		return
+	end
+	if targetSpeed == 2 then
+		local hasPass = LocalPlayer:GetAttribute(GamePassBenefits.SPEED_ATTRIBUTE) == true
+		if not hasPass then
+			targetSpeed = 1.5
+		end
+	end
+	pcall(function()
+		if TimeService:GetGameSpeed() ~= targetSpeed then
+			TimeService:SetGameSpeed(targetSpeed)
+		end
+	end)
+end
+
+local function tryAutoReady()
+	if not Settings.autoFarmEnabled or not Settings.autoReady then
+		return
+	end
+	task.delay(math.max(0.1, Settings.readyDelay), function()
+		if Settings.autoFarmEnabled and Settings.autoReady and MatchState.wave <= 0 and not MatchState.gameOver then
+			local resultVisible = findResultScreenState()
+			if not resultVisible then
+				pcall(function()
+					Net.GameEvent.Ready.Fire()
+				end)
+			end
+		end
+	end)
+end
+
+local function shouldAutoReplayForOutcome(isWin: boolean?): boolean
+	if isWin == true then
+		return Settings.autoReplayWin == true
+	elseif isWin == false then
+		return Settings.autoReplayLoss == true
+	end
+	return Settings.autoReplayWin == true or Settings.autoReplayLoss == true
+end
+
+local function triggerAutoReplayLoop(isWin: boolean?)
+	if not Settings.autoFarmEnabled or not shouldAutoReplayForOutcome(isWin) then
+		return
+	end
+	MatchState.replayGeneration += 1
+	local gen = MatchState.replayGeneration
+	local delaySec = math.max(0.5, Settings.replayDelay)
+
+	task.spawn(function()
+		task.wait(delaySec)
+		while Settings.autoFarmEnabled and MatchState.replayGeneration == gen and MatchState.gameOver do
+			MatchState.replayRequestedAt = os.clock()
+			pcall(function()
+				Net.GameEvent.VoteRestart.Fire()
+			end)
+			task.wait(2.0)
+		end
+	end)
+end
+
+-- ════════════════════════════════════════════════════════════════════
+-- 7B. BOSS END-PATH AUTO SELL & RE-PLACE ENGINE (All Stages)
+-- ════════════════════════════════════════════════════════════════════
+
+local BossRuntime = {
+	activeBosses = {} :: { [number]: { obj: any, everInRange: boolean, hadTowerAhead: boolean? } },
+	triggeredThisMatch = false,
+	executing = false,
+	statusText = "Waiting",
+	cachedLoadout = {} :: { [number]: { name: string, key: string? } },
+	endPathTowerIds = {} :: { number },
+	upgradeThread = nil :: thread?,
+}
+
+local function refreshLoadoutCache(): { [number]: { name: string, key: string? } }
+	local loadout = fetchLoadoutAndOwned()
+	local result: { [number]: { name: string, key: string? } } = {}
+	for slotIdx = 1, 5 do
+		local entry = loadout[tostring(slotIdx)] or loadout[slotIdx]
+		if type(entry) == "table" then
+			local eName = entry.Name or entry.towerName
+			local eKey = TowerUtils.NormalizeKey(entry.Key or entry.towerKey)
+			if type(eName) == "string" and eName ~= "" then
+				result[slotIdx] = { name = eName, key = eKey }
+			end
+		end
+	end
+	BossRuntime.cachedLoadout = result
+	if UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	end
+	return result
+end
+
+local function getSelectedBossSlots(): { { slot: number, towerName: string, towerKey: string? } }
+	local loadoutMap = BossRuntime.cachedLoadout
+	if not next(loadoutMap) then
+		loadoutMap = refreshLoadoutCache()
+	end
+	local selected = {}
+	for slotIdx = 1, 5 do
+		if Settings["bossSlot" .. slotIdx] == true then
+			local info = loadoutMap[slotIdx]
+			if info and info.name then
+				table.insert(selected, {
+					slot = slotIdx,
+					towerName = info.name,
+					towerKey = info.key,
+				})
+			end
+		end
+	end
+	return selected
+end
+
+local function getStageTotalWaves(): number?
+	local mapName, diff = getCurrentMapAndDifficulty()
+	local mapInfo = MapData[mapName]
+	if not mapInfo then
+		return nil
+	end
+	if mapInfo.Mode == "Endless" then
+		return nil
+	end
+	if mapInfo.DifficultyWaves then
+		return mapInfo.DifficultyWaves[diff]
+	end
+	return nil
+end
+
+local function isBossWaveEligible(): boolean
+	local curWave = math.max(MatchState.wave, GameClient.CurrentWave or 0)
+	if not Settings.bossWaitLastWave then
+		return curWave >= 1
+	end
+	local totalWaves = getStageTotalWaves()
+	if not totalWaves then
+		return curWave >= 1
+	end
+	return curWave >= totalWaves
+end
+
+local function syncActiveBossesFromWorkspace()
+	local enemiesFolder = workspace:FindFirstChild("Enemies")
+	if not enemiesFolder then
+		return
+	end
+	for _, model in ipairs(enemiesFolder:GetChildren()) do
+		local idStr = string.match(model.Name, "^Enemy_(%d+)$")
+		local idNum = if idStr then tonumber(idStr) else nil
+		if idNum and not BossRuntime.activeBosses[idNum] then
+			local enemyObj = EnemyClient.Get(idNum)
+			if enemyObj and enemyObj.IsBoss then
+				BossRuntime.activeBosses[idNum] = {
+					obj = enemyObj,
+					everInRange = false,
+				}
+			end
+		end
+	end
+end
+
+local function getBossWorldPosition(bossObj: any): Vector3?
+	if bossObj.Model and bossObj.Model.PrimaryPart then
+		return bossObj.Model.PrimaryPart.Position
+	end
+	local ok, pos = pcall(function()
+		local p = GetPath:Get(bossObj.PathId or 1)
+		return if p then p:CalculateUniformPosition(math.clamp(bossObj.PathAlpha or 0, 0, 1)) else nil
+	end)
+	return if ok then pos else nil
+end
+
+local function isBossInTowerRange(bossPos: Vector3, towerData: any): boolean
+	local tPos = towerData.Position
+	if typeof(tPos) ~= "Vector3" and towerData.Model then
+		tPos = towerData.Model:GetPivot().Position
+	end
+	local range = towerData.Stats and towerData.Stats.Range
+	if typeof(tPos) ~= "Vector3" or type(range) ~= "number" or range <= 0 then
+		return false
+	end
+	local dx = bossPos.X - tPos.X
+	local dz = bossPos.Z - tPos.Z
+	return (dx * dx + dz * dz) <= (range * range)
+end
+
+local function buildSurfaceProbeParams(): RaycastParams
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.CollisionGroup = "HoldingTowerMouse"
+	params.IgnoreWater = true
+	params.RespectCanCollide = false
+
+	local exclude = {}
+	local enemiesFolder = workspace:FindFirstChild("Enemies")
+	if enemiesFolder then
+		table.insert(exclude, enemiesFolder)
+	end
+	local towersFolder = workspace:FindFirstChild("Towers")
+	if towersFolder then
+		table.insert(exclude, towersFolder)
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then
+			table.insert(exclude, plr.Character)
+		end
+	end
+	params.FilterDescendantsInstances = exclude
+	return params
+end
+
+local function getPathCenterAndRight(pathObj: any, alpha: number): (Vector3?, Vector3?)
+	local center: Vector3? = nil
+	local rightVec: Vector3? = nil
+
+	pcall(function()
+		local cf = pathObj:CalculateUniformCFrame(alpha)
+		if typeof(cf) == "CFrame" then
+			center = cf.Position
+			local rv = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+			if rv.X == rv.X and rv.Z == rv.Z and rv.Magnitude > 0.001 then
+				rightVec = rv.Unit
+			end
+		end
+	end)
+
+	if not center then
+		pcall(function()
+			local p = pathObj:CalculateUniformPosition(alpha)
+			if typeof(p) == "Vector3" then
+				center = p
+			end
+		end)
+	end
+
+	if center and not rightVec then
+		pcall(function()
+			local a1 = math.clamp(alpha - 0.003, 0, 1)
+			local a2 = math.clamp(alpha + 0.003, 0, 1)
+			local p1 = pathObj:CalculateUniformPosition(a1)
+			local p2 = pathObj:CalculateUniformPosition(a2)
+			if typeof(p1) == "Vector3" and typeof(p2) == "Vector3" then
+				local fwd = Vector3.new(p2.X - p1.X, 0, p2.Z - p1.Z)
+				if fwd.Magnitude > 0.001 then
+					rightVec = fwd.Unit:Cross(Vector3.new(0, 1, 0)).Unit
+				end
+			end
+		end)
+	end
+
+	if center and not rightVec then
+		rightVec = Vector3.new(1, 0, 0)
+	end
+
+	return center, rightVec
+end
+
+-- Universal End-of-Path placement generator:
+-- Anchors right in front of the base crystal/portal (first close road-edge spot <= 5.5 studs),
+-- packs a 3/3 left/right grid backward, and optionally plans a full batch ordered furthest-of-zone -> closest-to-crystal.
+local function collectEndPathSpots(
+	towerName: string,
+	pathId: number?,
+	cachedMaxRange: number?,
+	maxCount: number?
+): ({ { pos: Vector3, dEnd: number, latDist: number } }, string?)
+	local targetCount = math.max(1, maxCount or 1)
+	local pathObj = nil
+	pcall(function()
+		pathObj = GetPath:Get(pathId or 1)
+	end)
+	if not pathObj then
+		pathObj = GetPath.CachedPath
+	end
+	if not pathObj then
+		return {}, "NoPath"
+	end
+
+	local pathLen = pathObj:GetPathLength()
+	if not pathLen or pathLen <= 0 then
+		return {}, "EmptyPath"
+	end
+
+	local radius = TowerAssets.GetPlacementRadius(towerName) or 1.5
+	local unitSpacing = radius * 2.15
+	local maxRange = cachedMaxRange or getMaxUpgradeRange(towerName)
+	local maxLateralReach = math.max(7, maxRange - 0.5)
+	local curCash = getCash()
+	local curCount = TowerClient.GetTowerCount(towerName)
+	local surfaceParams = buildSurfaceProbeParams()
+
+	local towerAreas = CollectionService:GetTagged("TowerArea")
+	local areaParams = RaycastParams.new()
+	areaParams.FilterType = Enum.RaycastFilterType.Include
+	areaParams.FilterDescendantsInstances = towerAreas
+	areaParams.IgnoreWater = true
+
+	local lastDiag = "NoEdge"
+	local results: { { pos: Vector3, dEnd: number, latDist: number } } = {}
+
+	local function raycastGroundTowerArea(worldXZ: Vector3, refY: number): Vector3?
+		local startY = refY + 14
+		for _ = 1, 4 do
+			local hit = workspace:Raycast(Vector3.new(worldXZ.X, startY, worldXZ.Z), Vector3.new(0, -40, 0), surfaceParams)
+			if not hit then
+				break
+			end
+			if hit.Instance:IsA("BasePart") and CollectionService:HasTag(hit.Instance, "TowerArea") and hit.Normal.Y > 0 then
+				return hit.Position
+			elseif hit.Instance.CanCollide == false and hit.Position.Y > refY + 2.5 then
+				startY = hit.Position.Y - 0.15
+			else
+				lastDiag = ("Hit:%s"):format(hit.Instance.Name)
+				break
+			end
+		end
+		-- Fallback: probe TowerArea parts directly if overhead props blocked surfaceParams
+		if #towerAreas > 0 then
+			local areaHit = workspace:Raycast(Vector3.new(worldXZ.X, refY + 22, worldXZ.Z), Vector3.new(0, -55, 0), areaParams)
+			if areaHit and areaHit.Normal.Y > 0 then
+				return areaHit.Position
+			end
+		end
+		return nil
+	end
+
+	local function overlapsVirtual(pos: Vector3): boolean
+		local minSepSq = (radius * 2) * (radius * 2)
+		for _, item in ipairs(results) do
+			local dx = pos.X - item.pos.X
+			local dz = pos.Z - item.pos.Z
+			if (dx * dx + dz * dz) < minSepSq then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function probeSpot(worldXZ: Vector3, refY: number, pathCenter: Vector3, ignoreRangeLimit: boolean?): (Vector3?, number)
+		local groundPos = raycastGroundTowerArea(worldXZ, refY)
+		if not groundPos then
+			return nil, 999
+		end
+		if overlapsVirtual(groundPos) then
+			return nil, 999
+		end
+		local dx = groundPos.X - pathCenter.X
+		local dz = groundPos.Z - pathCenter.Z
+		local latDist = math.sqrt(dx * dx + dz * dz)
+		if not ignoreRangeLimit and latDist > maxLateralReach then
+			lastDiag = "OutOfRange"
+			return nil, latDist
+		end
+		local ok, pvErr = PlaceValidator.CheckSpawn({
+			TowerName = towerName,
+			SpawnPosition = groundPos,
+			SurfaceHit = nil,
+			BorderRadius = radius,
+			CurrentCash = curCash,
+			CurrentCount = curCount,
+		}, false)
+		if ok then
+			return groundPos, latDist
+		end
+		if type(pvErr) == "string" and pvErr ~= "" then
+			lastDiag = pvErr
+		end
+		return nil, latDist
+	end
+
+	-- Detect the front edge of the base crystal/portal (first dEnd where close road-edge <= 5.5 studs is valid)
+	-- so units are placed right in front of the base crystal rather than beside/behind it.
+	local endAnchorDist = 2
+	for d = 2, math.min(40, pathLen * 0.4), 2 do
+		local a = math.clamp(1 - (d / pathLen), 0.04, 0.995)
+		local c, rv = getPathCenterAndRight(pathObj, a)
+		if c and rv then
+			local foundNear = false
+			for _, side in ipairs({ -1, 1 }) do
+				for lat = 1.5, 5.5, 1.25 do
+					local gp = raycastGroundTowerArea(c + rv * (side * lat), c.Y)
+					if gp then
+						local okNear = PlaceValidator.CheckSpawn({
+							TowerName = towerName,
+							SpawnPosition = gp,
+							SurfaceHit = nil,
+							BorderRadius = radius,
+							CurrentCash = curCash,
+							CurrentCount = curCount,
+						}, false)
+						if okNear then
+							foundNear = true
+							break
+						end
+					end
+				end
+				if foundNear then
+					break
+				end
+			end
+			if foundNear then
+				endAnchorDist = d
+				break
+			end
+		end
+	end
+
+	-- Layer 1: 3/3 left/right grid stepping back from front edge of base crystal
+	local maxDist = math.min(pathLen * 0.95, math.max(pathLen, 340))
+	local distFromEnd = endAnchorDist
+	while distFromEnd <= maxDist and #results < targetCount do
+		local alpha = math.clamp(1 - (distFromEnd / pathLen), 0.04, 0.995)
+		local center, rightVec = getPathCenterAndRight(pathObj, alpha)
+		if center and rightVec then
+			local edgeOffsets = { [-1] = nil :: number?, [1] = nil :: number? }
+			for _, side in ipairs({ -1, 1 }) do
+				for d = 1.5, maxLateralReach, 1.25 do
+					local testPos = center + rightVec * (side * d)
+					local validEdge = probeSpot(testPos, center.Y, center, false)
+					if validEdge then
+						edgeOffsets[side] = d
+						break
+					end
+				end
+			end
+
+			local lateralCandidates: { number } = {}
+			for col = 0, 2 do
+				if edgeOffsets[-1] then
+					local latL = -(edgeOffsets[-1] + unitSpacing * col)
+					if math.abs(latL) <= maxLateralReach then
+						table.insert(lateralCandidates, latL)
+					end
+				end
+				if edgeOffsets[1] then
+					local latR = edgeOffsets[1] + unitSpacing * col
+					if math.abs(latR) <= maxLateralReach then
+						table.insert(lateralCandidates, latR)
+					end
+				end
+			end
+
+			for _, lat in ipairs(lateralCandidates) do
+				if #results >= targetCount then
+					break
+				end
+				local candidateXZ = center + rightVec * lat
+				local validPos, latDist = probeSpot(candidateXZ, center.Y, center, false)
+				if validPos then
+					table.insert(results, { pos = validPos, dEnd = distFromEnd, latDist = latDist })
+				end
+			end
+
+			if #results == 0 and (edgeOffsets[-1] or edgeOffsets[1]) then
+				local stepD = math.min(edgeOffsets[-1] or maxLateralReach, edgeOffsets[1] or maxLateralReach)
+				while stepD <= maxLateralReach and #results < targetCount do
+					if edgeOffsets[-1] and stepD >= edgeOffsets[-1] then
+						local validL, latDist = probeSpot(center - rightVec * stepD, center.Y, center, false)
+						if validL then
+							table.insert(results, { pos = validL, dEnd = distFromEnd, latDist = latDist })
+							if targetCount == 1 then
+								break
+							end
+						end
+					end
+					if #results < targetCount and edgeOffsets[1] and stepD >= edgeOffsets[1] then
+						local validR, latDist = probeSpot(center + rightVec * stepD, center.Y, center, false)
+						if validR then
+							table.insert(results, { pos = validR, dEnd = distFromEnd, latDist = latDist })
+							if targetCount == 1 then
+								break
+							end
+						end
+					end
+					stepD += 1.25
+				end
+			end
+		end
+
+		distFromEnd += unitSpacing
+	end
+
+	-- Layer 2: 360-degree radial ring fallback from front-of-crystal -> Start
+	if #results < targetCount then
+		local startPct = math.clamp(math.floor((1 - (endAnchorDist / pathLen)) * 100), 10, 96)
+		for alphaPct = startPct, 10, -4 do
+			if #results >= targetCount then
+				break
+			end
+			local center = getPathCenterAndRight(pathObj, alphaPct / 100)
+			if center then
+				local dEndApprox = (1 - (alphaPct / 100)) * pathLen
+				for _, r in ipairs({ 3, 5, 7, 9, 12, 15, 19 }) do
+					if #results >= targetCount then
+						break
+					end
+					if r <= math.max(maxLateralReach, 10) then
+						for angIdx = 0, 11 do
+							if #results >= targetCount then
+								break
+							end
+							local theta = angIdx * (math.pi / 6)
+							local testXZ = Vector3.new(center.X + math.cos(theta) * r, center.Y, center.Z + math.sin(theta) * r)
+							local validPos, latDist = probeSpot(testXZ, center.Y, center, true)
+							if validPos then
+								table.insert(results, { pos = validPos, dEnd = dEndApprox, latDist = latDist })
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return results, if #results > 0 then nil else lastDiag
+end
+
+local function findEndPathPlacementSpot(towerName: string, pathId: number?, cachedMaxRange: number?): (Vector3?, string?)
+	local spots, diag = collectEndPathSpots(towerName, pathId, cachedMaxRange, 1)
+	if #spots > 0 then
+		return spots[1].pos, nil
+	end
+	return nil, diag
+end
+
+local function startEndPathUpgradeLoop()
+	if BossRuntime.upgradeThread then
+		pcall(task.cancel, BossRuntime.upgradeThread)
+		BossRuntime.upgradeThread = nil
+	end
+	if not Settings.bossAutoUpgrade then
+		return
+	end
+
+	BossRuntime.upgradeThread = task.spawn(function()
+		while alive and not MatchState.gameOver and #BossRuntime.endPathTowerIds > 0 do
+			local anyUpgradeable = false
+			local budgetCash = getCash()
+			for _, towerId in ipairs(BossRuntime.endPathTowerIds) do
+				if MatchState.gameOver or not alive then
+					break
+				end
+				local tData = TowerClient.ActiveTowers[towerId]
+				if tData then
+					local curLvl = tData.Level or 0
+					local maxLvl = getMaxLevel(tData.Name, tData)
+					if curLvl < maxLvl then
+						anyUpgradeable = true
+						if not tData._isUpgrading then
+							local cost = getUpgradeCost(tData.Name, curLvl, tData) or 0
+							if budgetCash >= cost then
+								budgetCash -= cost
+								task.spawn(function()
+									pcall(TowerClient.RequestUpgrade, towerId)
+								end)
+							end
+						end
+					end
+				end
+			end
+			if not anyUpgradeable then
+				break
+			end
+			task.wait(0.05)
+		end
+	end)
+end
+
+local function executeBossEndPathMove(preferredPathId: number?, isManual: boolean?)
+	if BossRuntime.executing then
+		return
+	end
+	local selectedSlots = getSelectedBossSlots()
+	if #selectedSlots == 0 then
+		BossRuntime.statusText = "No slots selected"
+		notify("Select slot(s) 1-5 in Boss tab first!", THEME.Warn)
+		if UIHooks.refreshBoss then
+			UIHooks.refreshBoss()
+		end
+		return
+	end
+
+	BossRuntime.executing = true
+	BossRuntime.triggeredThisMatch = true
+	BossRuntime.statusText = "Selling selected units..."
+	if UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	end
+
+	-- Stop normal macro playback so it doesn't fight end-path placement
+	if PlayerRuntime.running then
+		stopPlayback("Boss End-Path")
+	end
+
+	-- Map selected tower names -> slot order & count sold
+	local selectedByName: { [string]: { slot: number, towerName: string, towerKey: string?, soldCount: number, lastTarget: string } } = {}
+	for _, s in ipairs(selectedSlots) do
+		selectedByName[s.towerName] = {
+			slot = s.slot,
+			towerName = s.towerName,
+			towerKey = s.towerKey,
+			soldCount = 0,
+			lastTarget = "First",
+		}
+	end
+
+	-- Collect & sell all active towers matching selected slots (also save positions as Layer 3 fallback)
+	local toSellIds = {}
+	local soldPositions: { Vector3 } = {}
+	for towerId, tData in pairs(TowerClient.ActiveTowers) do
+		if type(tData) == "table" and tData.Owner == LocalPlayer and selectedByName[tData.Name] then
+			table.insert(toSellIds, towerId)
+			if typeof(tData.Position) == "Vector3" then
+				table.insert(soldPositions, tData.Position)
+			end
+			selectedByName[tData.Name].soldCount += 1
+			if type(tData.Target) == "string" then
+				selectedByName[tData.Name].lastTarget = tData.Target
+			end
+		end
+	end
+	table.sort(toSellIds)
+
+	local recordingBatch = nil
+	if Recorder.isRecording and not Recorder.isPaused then
+		Recorder.nextBatchId += 1
+		recordingBatch = { id = Recorder.nextBatchId, phase = "Sell" }
+		Recorder.actionBatch = recordingBatch
+	end
+	local cashBeforeSell = getCash()
+	for _, towerId in ipairs(toSellIds) do
+		task.spawn(function()
+			pcall(TowerClient.RequestSell, towerId)
+		end)
+	end
+
+	-- Wait rapidly (parallel) for sells & cash refund to settle
+	if #toSellIds > 0 then
+		local waitUntil = os.clock() + 1.2
+		while os.clock() < waitUntil do
+			local stillAlive = false
+			for _, towerId in ipairs(toSellIds) do
+				if TowerClient.ActiveTowers[towerId] then
+					stillAlive = true
+					break
+				end
+			end
+			if not stillAlive then
+				break
+			end
+			task.wait(0.03)
+		end
+		local cashWait = os.clock() + 0.25
+		while getCash() <= cashBeforeSell and os.clock() < cashWait do
+			task.wait(0.03)
+		end
+	end
+
+	-- Determine target path (active boss's pathId or fallback path 1)
+	local targetPathId = preferredPathId
+	if not targetPathId then
+		for _, entry in pairs(BossRuntime.activeBosses) do
+			if entry.obj and entry.obj.PathId then
+				targetPathId = entry.obj.PathId
+				break
+			end
+		end
+	end
+	targetPathId = targetPathId or 1
+
+	-- Sort soldPositions closest-to-End first as Layer 3 last-resort fallback
+	pcall(function()
+		local p = GetPath:Get(targetPathId) or GetPath.CachedPath
+		if p and #soldPositions > 1 then
+			local endPos = p:CalculateUniformPosition(0.98)
+			if typeof(endPos) == "Vector3" then
+				table.sort(soldPositions, function(a, b)
+					return (a - endPos).Magnitude < (b - endPos).Magnitude
+				end)
+			end
+		end
+	end)
+
+	-- Build placement queue ordered by selected slot # (1..5), pre-planning the end-path kill zone
+	-- and placing from furthest spot in that zone -> closest to the base crystal so units hit the boss earlier.
+	table.clear(BossRuntime.endPathTowerIds)
+	local placedTotal = 0
+	local lastFailReason: string? = nil
+
+	-- Pre-fetch loadout & owned data once to avoid 2 remote calls per unit
+	local cachedLoadout, cachedOwned = fetchLoadoutAndOwned()
+	local slotPlans = {}
+	local totalWanted = 0
+	local tightMaxRange: number? = nil
+	local firstPlannerTower: string? = nil
+
+	for _, slotInfo in ipairs(selectedSlots) do
+		local meta = selectedByName[slotInfo.towerName]
+		local cfg = TowerData.ByName[slotInfo.towerName]
+		local maxTowers = if cfg and cfg.MaxTowers then cfg.MaxTowers else 1
+		local desiredCount = if Settings.bossPlaceMode == "MaxAllowed"
+			then maxTowers
+			else math.clamp(math.max(1, meta and meta.soldCount or 1), 1, maxTowers)
+		local placeCost = if cfg and cfg.Stats and cfg.Stats[0] then cfg.Stats[0].Cost else 0
+
+		local resolvedKey: string? = TowerUtils.NormalizeKey(slotInfo.towerKey)
+		if not resolvedKey then
+			local entry = cachedLoadout[tostring(slotInfo.slot)] or cachedLoadout[slotInfo.slot]
+			if type(entry) == "table" then
+				resolvedKey = TowerUtils.NormalizeKey(entry.Key or entry.towerKey)
+			end
+		end
+		local ownedData = if resolvedKey then TowerUtils.GetOwned(cachedOwned, slotInfo.towerName, resolvedKey) else nil
+		local cachedRange = getMaxUpgradeRange(slotInfo.towerName, ownedData)
+		local radius = TowerAssets.GetPlacementRadius(slotInfo.towerName) or 1.5
+
+		if not firstPlannerTower then
+			firstPlannerTower = slotInfo.towerName
+		end
+		if not tightMaxRange or cachedRange < tightMaxRange then
+			tightMaxRange = cachedRange
+		end
+		totalWanted += desiredCount
+		table.insert(slotPlans, {
+			slotInfo = slotInfo,
+			meta = meta,
+			maxTowers = maxTowers,
+			desiredCount = desiredCount,
+			placeCost = placeCost,
+			cachedRange = cachedRange,
+			radius = radius,
+			preResolved = if resolvedKey then { key = resolvedKey, ownedData = ownedData } else nil,
+		})
+	end
+
+	local plannedQueue: { { pos: Vector3, dEnd: number, latDist: number, used: boolean? } } = {}
+	if firstPlannerTower and totalWanted > 0 then
+		local batch = collectEndPathSpots(firstPlannerTower, targetPathId, tightMaxRange, totalWanted)
+		if #batch > 1 then
+			-- Sort furthest from base crystal first, closest to base crystal last
+			table.sort(batch, function(a, b)
+				return a.dEnd > b.dEnd
+			end)
+		end
+		plannedQueue = batch
+	end
+
+	if recordingBatch then
+		recordingBatch.phase = "Place"
+	end
+	local okLoop, loopErr = pcall(function()
+		BossRuntime.statusText = ("Placing %d unit(s) at End..."):format(totalWanted)
+		if UIHooks.refreshBoss then
+			UIHooks.refreshBoss()
+		end
+
+		-- Fast parallel placement pass for pre-planned non-overlapping spots
+		local budgetCash = getCash()
+		local parallelJobs = {}
+		local remainingPlans = {}
+
+		for _, plan in ipairs(slotPlans) do
+			local slotInfo = plan.slotInfo
+			local curTowerCount = TowerClient.GetTowerCount(slotInfo.towerName)
+			local remainingCount = math.max(0, math.min(plan.desiredCount, plan.maxTowers - curTowerCount))
+			local unplacedForSlot = 0
+
+			for _ = 1, remainingCount do
+				if budgetCash < plan.placeCost then
+					if not lastFailReason then
+						lastFailReason = ("Need $%d cash"):format(plan.placeCost)
+					end
+					break
+				end
+
+				local slotReach = math.max(7, plan.cachedRange - 0.5)
+				local matchedSpot: Vector3? = nil
+				for _, entry in ipairs(plannedQueue) do
+					if not entry.used and entry.latDist <= slotReach then
+						local okPlan = PlaceValidator.CheckSpawn({
+							TowerName = slotInfo.towerName,
+							SpawnPosition = entry.pos,
+							SurfaceHit = nil,
+							BorderRadius = plan.radius,
+							CurrentCash = budgetCash,
+							CurrentCount = curTowerCount,
+						}, false)
+						if okPlan then
+							entry.used = true
+							matchedSpot = entry.pos
+							break
+						end
+					end
+				end
+
+				if matchedSpot then
+					budgetCash -= plan.placeCost
+					curTowerCount += 1
+					table.insert(parallelJobs, { plan = plan, spot = matchedSpot })
+				else
+					unplacedForSlot += 1
+				end
+			end
+
+			if unplacedForSlot > 0 then
+				table.insert(remainingPlans, { plan = plan, count = unplacedForSlot })
+			end
+		end
+
+		if #parallelJobs > 0 then
+			local pending = #parallelJobs
+			for _, job in ipairs(parallelJobs) do
+				task.spawn(function()
+					local okCall, okPlace, newTowerId, placeErr = pcall(placeTowerDirect, {
+						towerName = job.plan.slotInfo.towerName,
+						towerKey = job.plan.slotInfo.towerKey,
+						x = job.spot.X,
+						y = job.spot.Y,
+						z = job.spot.Z,
+					}, job.plan.preResolved)
+
+					if okCall and okPlace and newTowerId then
+						placedTotal += 1
+						table.insert(BossRuntime.endPathTowerIds, newTowerId)
+						local meta = job.plan.meta
+						if meta and meta.lastTarget and meta.lastTarget ~= "First" then
+							task.spawn(function()
+								pcall(TowerClient.RequestSetTargetMode, newTowerId, meta.lastTarget)
+							end)
+						end
+					elseif not okCall and not lastFailReason then
+						lastFailReason = tostring(okPlace)
+					elseif okCall and placeErr and not lastFailReason then
+						lastFailReason = placeErr
+					end
+					pending -= 1
+				end)
+			end
+			local waitDone = os.clock() + 4.0
+			while pending > 0 and os.clock() < waitDone and alive do
+				task.wait(0.02)
+			end
+		end
+
+		-- Fallback sequential pass only if any units couldn't use the parallel planned batch
+		for _, rem in ipairs(remainingPlans) do
+			local plan = rem.plan
+			local slotInfo = plan.slotInfo
+			local meta = plan.meta
+			for _ = 1, rem.count do
+				if not alive then
+					lastFailReason = "Script stopped"
+					break
+				end
+				if not isManual and MatchState.gameOver then
+					lastFailReason = "GameOver"
+					break
+				end
+				if TowerClient.GetTowerCount(slotInfo.towerName) >= plan.maxTowers then
+					lastFailReason = "Max towers"
+					break
+				end
+				if getCash() < plan.placeCost then
+					lastFailReason = ("Need $%d cash"):format(plan.placeCost)
+					break
+				end
+
+				local spot, spotErr = findEndPathPlacementSpot(slotInfo.towerName, targetPathId, plan.cachedRange)
+				if not spot then
+					local pathCount = 1
+					pcall(function()
+						pathCount = GetPath:GetCount() or 1
+					end)
+					for altId = 1, pathCount do
+						if altId ~= targetPathId then
+							local altSpot, altErr = findEndPathPlacementSpot(slotInfo.towerName, altId, plan.cachedRange)
+							if altSpot then
+								spot = altSpot
+								spotErr = nil
+								break
+							elseif altErr then
+								spotErr = altErr
+							end
+						end
+					end
+				end
+				-- Layer 3 fallback: try closest-to-End previously valid unit positions
+				if not spot and #soldPositions > 0 then
+					for _, prevPos in ipairs(soldPositions) do
+						local okPrev = PlaceValidator.CheckSpawn({
+							TowerName = slotInfo.towerName,
+							SpawnPosition = prevPos,
+							SurfaceHit = nil,
+							BorderRadius = plan.radius,
+							CurrentCash = getCash(),
+							CurrentCount = TowerClient.GetTowerCount(slotInfo.towerName),
+						}, false)
+						if okPrev then
+							spot = prevPos
+							spotErr = nil
+							break
+						end
+					end
+				end
+				if not spot then
+					lastFailReason = spotErr or "No valid End-Path spot"
+					break
+				end
+
+				local okPlace, newTowerId, placeErr = placeTowerDirect({
+					towerName = slotInfo.towerName,
+					towerKey = slotInfo.towerKey,
+					x = spot.X,
+					y = spot.Y,
+					z = spot.Z,
+				}, plan.preResolved)
+
+				if okPlace and newTowerId then
+					placedTotal += 1
+					table.insert(BossRuntime.endPathTowerIds, newTowerId)
+					if meta and meta.lastTarget and meta.lastTarget ~= "First" then
+						task.spawn(function()
+							pcall(TowerClient.RequestSetTargetMode, newTowerId, meta.lastTarget)
+						end)
+					end
+				else
+					lastFailReason = placeErr or "Place failed"
+					break
+				end
+			end
+		end
+	end)
+	if not okLoop and not lastFailReason then
+		lastFailReason = ("ERR:%s"):format(tostring(loopErr))
+	end
+
+	if Recorder.actionBatch == recordingBatch then
+		Recorder.actionBatch = nil
+	end
+	BossRuntime.executing = false
+	if placedTotal > 0 then
+		BossRuntime.statusText = ("Moved %d unit(s) to End!"):format(placedTotal)
+		notify(("End-Path: Sold %d, Placed %d"):format(#toSellIds, placedTotal), THEME.Good)
+	else
+		local msg = ("End-Path: Sold %d, Placed 0 (%s)"):format(#toSellIds, lastFailReason or "No loop run")
+		BossRuntime.statusText = msg
+		notify(msg, THEME.Warn)
+	end
+	if UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	end
+
+	startEndPathUpgradeLoop()
+end
+
+local function evaluateBossEndPathTrigger()
+	if not Settings.bossAutoSellEnabled then
+		if not BossRuntime.triggeredThisMatch then
+			BossRuntime.statusText = "Boss Auto-Sell OFF"
+		end
+		return
+	end
+	if BossRuntime.triggeredThisMatch or BossRuntime.executing then
+		return
+	end
+	if MatchState.gameOver then
+		if GameClient.IsGameStarted then
+			MatchState.gameOver = false
+		else
+			BossRuntime.statusText = "Match ended (GameOver)"
+			return
+		end
+	end
+
+	local selectedSlots = getSelectedBossSlots()
+	if #selectedSlots == 0 then
+		BossRuntime.statusText = "Select slot(s) 1-5"
+		return
+	end
+
+	local waveEligible = isBossWaveEligible()
+
+	syncActiveBossesFromWorkspace()
+	if not next(BossRuntime.activeBosses) then
+		BossRuntime.statusText = ("W%d: No boss live"):format(math.max(MatchState.wave, GameClient.CurrentWave or 0))
+		return
+	end
+
+	-- Collect local towers (both selected-slot towers and all local combat towers)
+	local selectedNames: { [string]: boolean } = {}
+	for _, s in ipairs(selectedSlots) do
+		selectedNames[s.towerName] = true
+	end
+
+	local checkTowers = {}
+	local anySelectedTowerPlaced = false
+	for _, tData in pairs(TowerClient.ActiveTowers) do
+		if type(tData) == "table" and tData.Owner == LocalPlayer then
+			if selectedNames[tData.Name] then
+				anySelectedTowerPlaced = true
+				table.insert(checkTowers, tData)
+			end
+		end
+	end
+	if not anySelectedTowerPlaced then
+		for _, tData in pairs(TowerClient.ActiveTowers) do
+			if type(tData) == "table" and tData.Owner == LocalPlayer then
+				table.insert(checkTowers, tData)
+			end
+		end
+	end
+	if #checkTowers == 0 then
+		BossRuntime.statusText = "No towers placed"
+		return
+	end
+
+	-- Check each live boss: did it pass all units and leave their range?
+	for enemyId, entry in pairs(BossRuntime.activeBosses) do
+		local bossObj = entry.obj
+		if not bossObj or not bossObj.Model or not bossObj.Model.Parent or (bossObj.Health and bossObj.Health <= 0) then
+			BossRuntime.activeBosses[enemyId] = nil
+			continue
+		end
+
+		local bossPos = getBossWorldPosition(bossObj)
+		if not bossPos then
+			continue
+		end
+
+		local inAnyRange = false
+		for _, tData in ipairs(checkTowers) do
+			if isBossInTowerRange(bossPos, tData) then
+				inAnyRange = true
+				entry.everInRange = true
+				break
+			end
+		end
+
+		local alpha = bossObj.PathAlpha
+		if type(alpha) ~= "number" then
+			alpha = 0
+			pcall(function()
+				local p = GetPath:Get(bossObj.PathId or 1)
+				if p then
+					local _, cAlpha = p:CalculateClosestPoint(bossPos)
+					if type(cAlpha) == "number" then
+						alpha = cAlpha
+					end
+				end
+			end)
+		end
+
+		if inAnyRange then
+			entry.hadTowerAhead = true
+			BossRuntime.statusText = ("Boss in range (%.0f%%)"):format(alpha * 100)
+		else
+			-- Sample the remaining path to check for future tower coverage.
+			-- Avoids false delays on S-curves/bends where CalculateClosestPoint snaps to an adjacent lane.
+			local canBeHitAhead = false
+			local aheadChecked = false
+			pcall(function()
+				local p = GetPath:Get(bossObj.PathId or 1)
+				if p then
+					local distanceLeft = p:GetPathLength() * (1 - alpha)
+					local spacing = math.huge
+					for _, tower in ipairs(checkTowers) do
+						local range = tower.Stats and tower.Stats.Range
+						if type(range) == "number" and range > 0 then
+							spacing = math.min(spacing, range / 3)
+						end
+					end
+					local samples = math.max(1, math.ceil(distanceLeft / math.max(0.5, spacing)))
+					for sample = 1, samples do
+						local a = alpha + (1 - alpha) * sample / samples
+						local pt = p:CalculateUniformPosition(a)
+						if typeof(pt) == "Vector3" then
+							for _, tData in ipairs(checkTowers) do
+								if isBossInTowerRange(pt, tData) then
+									canBeHitAhead = true
+									break
+								end
+							end
+						end
+						if canBeHitAhead then
+							break
+						end
+					end
+					aheadChecked = true
+				end
+			end)
+
+			if canBeHitAhead then
+				entry.hadTowerAhead = true
+			end
+
+			local passedAllTowers = aheadChecked and (not canBeHitAhead) and (entry.everInRange or entry.hadTowerAhead)
+			local passedDefense = passedAllTowers or (not aheadChecked and entry.everInRange and alpha >= Settings.bossFallbackAlpha)
+			if passedDefense and waveEligible and (bossObj.MoveDirection or 1) > 0 then
+				BossRuntime.statusText = ("Boss passed (%.0f%%) - Moving!"):format(alpha * 100)
+				task.spawn(executeBossEndPathMove, bossObj.PathId)
+				return
+			elseif not waveEligible then
+				BossRuntime.statusText = ("Boss tracked · Wait W%d/%s"):format(
+					math.max(MatchState.wave, GameClient.CurrentWave or 0), tostring(getStageTotalWaves() or "?"))
+			elseif canBeHitAhead then
+				BossRuntime.statusText = ("Boss %.0f%% (Approaching)"):format(alpha * 100)
+			else
+				BossRuntime.statusText = ("Boss %.0f%% (Trig %.0f%%)"):format(alpha * 100, Settings.bossFallbackAlpha * 100)
+			end
+		end
+	end
+end
+
+local function monitorBossEndPath()
+	local ok, err = pcall(evaluateBossEndPathTrigger)
+	if not ok then
+		BossRuntime.statusText = "Detection error · see Output"
+		local message = tostring(err)
+		if BossRuntime.lastError ~= message then
+			BossRuntime.lastError = message
+			warn("[AetherTD Boss] " .. message)
+		end
+	end
+end
+
+local function handleMatchEnded(isWin: boolean, gameTime: number?)
+	if MatchState.gameOver then
+		-- Still update recorded baseTime if GameOver arrives after GameEnding with authoritative server gameTime
+		return
+	end
+	MatchState.gameOver = true
+	MatchState.inMatch = false
+	MatchState.lastOutcomeWin = isWin
+
+	local baseTime = if type(gameTime) == "number" and gameTime > 0
+		then gameTime
+		else math.max(0, getClockNow() - MatchState.matchStartClock)
+
+	if Recorder.isRecording then
+		stopRecording(true, baseTime)
+	end
+
+	if PlayerRuntime.running then
+		stopPlayback(if isWin then "Won" else "Lost")
+	end
+
+	triggerAutoReplayLoop(isWin)
+
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end
+
+local function scanUnrecordedTowers()
+	if not Recorder.isRecording or Recorder.isPaused then
+		return
+	end
+	local ids = {}
+	for towerId, data in pairs(TowerClient.ActiveTowers) do
+		if type(data) == "table" and data.Owner == LocalPlayer then
+			table.insert(ids, towerId)
+		end
+	end
+	table.sort(ids)
+	for _, towerId in ipairs(ids) do
+		local data = TowerClient.ActiveTowers[towerId]
+		if not Recorder.towerIdToSeq[towerId] then
+			recordPlaceTower(towerId, data)
+		else
+			recordUpgradeTower(towerId, data)
+		end
+	end
+end
+
+table.insert(Connections, ClientSignals.TowerCountChanged:Connect(function(_towerName, _count)
+	if not Recorder.isRecording then
+		return
+	end
+	task.defer(scanUnrecordedTowers)
+end))
+
+table.insert(Connections, ClientSignals.TowerUpdated:Connect(function(towerId, data)
+	if Recorder.isRecording then
+		recordUpgradeTower(towerId, data)
+	end
+end))
+
+table.insert(Connections, ClientSignals.TowerDestroyed:Connect(function(towerId)
+	if Recorder.isRecording then
+		recordSellTower(towerId)
+	end
+end))
+
+table.insert(Connections, ClientSignals.BossSpawned:Connect(function(enemyObj)
+	if type(enemyObj) == "table" and enemyObj.Id then
+		BossRuntime.activeBosses[enemyObj.Id] = {
+			obj = enemyObj,
+			everInRange = false,
+		}
+		if UIHooks.refreshBoss then
+			UIHooks.refreshBoss()
+		end
+	end
+end))
+
+table.insert(Connections, ClientSignals.BossDestroyed:Connect(function(enemyId)
+	BossRuntime.activeBosses[enemyId] = nil
+	if UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	end
+end))
+
+table.insert(Connections, ClientSignals.WaveStarted:Connect(function(wave)
+	local wasZero = MatchState.wave <= 0
+	MatchState.wave = wave
+	MatchState.inMatch = true
+	MatchState.gameOver = false
+	MatchState.lastOutcomeWin = nil
+	if wasZero and wave >= 1 then
+		MatchState.matchStartClock = getClockNow()
+		MatchState.waitingForWave1 = false
+		if Recorder.isRecording then
+			Recorder.startClock = MatchState.matchStartClock
+		end
+		if Settings.autoFarmEnabled then
+			applyPreferredSpeed()
+		end
+	end
+
+	if Settings.autoFarmEnabled and Settings.endlessRestartWave > 0 and wave >= Settings.endlessRestartWave then
+		local mapName = getCurrentMapAndDifficulty()
+		local mInfo = MapData[mapName]
+		if mInfo and mInfo.Mode == "Endless" then
+			notify(("Endless W%d reached - Restarting"):format(wave), Color3.fromRGB(115, 200, 255))
+			stopPlayback("Endless target")
+			task.delay(1.0, function()
+				pcall(function()
+					Net.GameEvent.VoteRestart.Fire()
+				end)
+			end)
+		end
+	end
+
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end))
+
+table.insert(Connections, ClientSignals.CanSkip:Connect(function()
+	if Settings.autoFarmEnabled and Settings.autoSkipWave then
+		task.delay(math.max(0.1, Settings.skipDelay), function()
+			if Settings.autoFarmEnabled and Settings.autoSkipWave and not MatchState.gameOver then
+				pcall(function()
+					Net.GameEvent.VoteSkip.Fire()
+				end)
+			end
+		end)
+	end
+end))
+
+-- Listen to BOTH GameEnding (fires immediately) and GameOver (fires after CalculateGainedTowersAsync)
+table.insert(Connections, ClientSignals.GameEnding:Connect(function(isWin)
+	table.clear(BossRuntime.activeBosses)
+	if BossRuntime.upgradeThread then
+		pcall(task.cancel, BossRuntime.upgradeThread)
+		BossRuntime.upgradeThread = nil
+	end
+	handleMatchEnded(isWin == true, nil)
+end))
+
+table.insert(Connections, ClientSignals.GameOver:Connect(function(isWin, _coins, _exp, _aether, _gainedTowers, gameTime, _realGameTime)
+	if not MatchState.gameOver then
+		handleMatchEnded(isWin == true, gameTime)
+	elseif type(gameTime) == "number" and gameTime > 0 then
+		-- Update last saved gameplay's baseTime with exact server 1x time if just recorded
+		local rec = Gameplays[Settings.selectedGameplay]
+		if rec and rec.recordedAt and (os.time() - rec.recordedAt) <= 10 then
+			rec.baseTime = gameTime
+			persistGameplays(true)
+			if UIHooks.refreshGameplays then
+				UIHooks.refreshGameplays()
+			end
+		end
+	end
+end))
+
+table.insert(Connections, ClientSignals.Restarted:Connect(function()
+	Recorder.actionBatch = nil
+	MatchState.wave = 0
+	MatchState.inMatch = false
+	MatchState.gameOver = false
+	MatchState.lastOutcomeWin = nil
+	MatchState.replayGeneration += 1
+	MatchState.waitingForWave1 = true
+	MatchState.matchStartClock = getClockNow()
+
+	table.clear(BossRuntime.activeBosses)
+	table.clear(BossRuntime.endPathTowerIds)
+	BossRuntime.triggeredThisMatch = false
+	BossRuntime.executing = false
+	BossRuntime.statusText = "Waiting"
+	if BossRuntime.upgradeThread then
+		pcall(task.cancel, BossRuntime.upgradeThread)
+		BossRuntime.upgradeThread = nil
+	end
+	if UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	end
+
+	stopPlayback("Restarted")
+	PlayerRuntime.completedSteps = 0
+	PlayerRuntime.currentStepIdx = 0
+	PlayerRuntime.activeLabel = ""
+	table.clear(PlayerRuntime.seqToTowerId)
+
+	if Settings.autoRecordNextMatch and not Settings.autoFarmEnabled and not Recorder.isRecording then
+		task.delay(0.3, function()
+			if not Recorder.isRecording and not Settings.autoFarmEnabled then
+				startRecording()
+			end
+		end)
+	end
+
+	if Settings.autoFarmEnabled then
+		task.delay(0.4, function()
+			if Settings.autoFarmEnabled then
+				applyPreferredSpeed()
+				startPlayback()
+				tryAutoReady()
+			end
+		end)
+	end
+
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end))
+
+-- Periodic loop: Auto Skills + Anti-AFK + ResultUI safety detector + live UI refresh
+table.insert(Connections, LocalPlayer.Idled:Connect(function()
+	if not Settings.antiAfk then
+		return
+	end
+	if VirtualUser then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+end))
+
+-- Fast 0.1s boss range-exit monitor so fast 2x/3x bosses are caught immediately
+task.spawn(function()
+	while alive do
+		task.wait(0.1)
+		if not alive then
+			break
+		end
+		if Settings.bossAutoSellEnabled and not BossRuntime.triggeredThisMatch and not BossRuntime.executing then
+			monitorBossEndPath()
+		end
+	end
+end)
+
+task.spawn(function()
+	local lastAntiAfkAt = os.clock()
+	while alive do
+		task.wait(0.5)
+		if not alive then
+			break
+		end
+
+		-- Fallback check: if ResultUI is open on screen and Auto Farm is ON, ensure Auto Replay triggers
+		pcall(function()
+			if Settings.autoFarmEnabled and not MatchState.gameOver then
+				local resultOpen, outcomeWin = findResultScreenState()
+				if resultOpen then
+					handleMatchEnded(if outcomeWin ~= nil then outcomeWin else true, nil)
+				end
+			end
+		end)
+
+		-- Auto Skills
+		pcall(function()
+			if Settings.autoFarmEnabled and Settings.autoSkills and MatchState.wave >= 1 and not MatchState.gameOver then
+				for _, group in ipairs(TowerSkills.GetGroups()) do
+					pcall(function()
+						TowerSkills.UseGroup(group.Name)
+					end)
+				end
+			end
+		end)
+
+		-- Periodic Anti-AFK heartbeat
+		if Settings.antiAfk and os.clock() - lastAntiAfkAt >= math.max(15, Settings.antiAfkInterval) then
+			lastAntiAfkAt = os.clock()
+			if VirtualUser then
+				pcall(function()
+					VirtualUser:CaptureController()
+					VirtualUser:ClickButton2(Vector2.new())
+				end)
+			end
+			pcall(function()
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if hum and hum.Health > 0 then
+					hum.Jump = true
+				end
+			end)
+		end
+
+		pcall(function()
+			if Recorder.isRecording and not Recorder.isPaused then
+				scanUnrecordedTowers()
+			end
+		end)
+
+		monitorBossEndPath()
+
+		pcall(function()
+			if (Recorder.isRecording or PlayerRuntime.running) and UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+			if activeTabName == "Boss" and UIHooks.refreshBoss then
+				UIHooks.refreshBoss()
+			end
+		end)
+	end
+end)
+
+-- ════════════════════════════════════════════════════════════════════
+-- 8. COMPACT MOBILE-FIRST MULTI-TAB UI
+-- ════════════════════════════════════════════════════════════════════
+
+-- THEME is declared near UIHooks so early notification calls always have valid colors
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = EXISTING_GUI_NAME
+ScreenGui.ResetOnSpawn = false
+ScreenGui.DisplayOrder = 100
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = PlayerGui
+
+local function addCorner(inst: Instance, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = inst
+	return c
+end
+
+local function addStroke(inst: Instance, color: Color3?, thickness: number?, transparency: number?)
+	local s = Instance.new("UIStroke")
+	s.Color = color or THEME.Stroke
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = inst
+	return s
+end
+
+local function addPadding(inst: Instance, top: number, right: number, bottom: number, left: number)
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, top)
+	p.PaddingRight = UDim.new(0, right)
+	p.PaddingBottom = UDim.new(0, bottom)
+	p.PaddingLeft = UDim.new(0, left)
+	p.Parent = inst
+	return p
+end
+
+local function makeLabel(parent: Instance, text: string, size: number, font: Font, color: Color3?, align: Enum.TextXAlignment?): TextLabel
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextSize = size
+	lbl.FontFace = font
+	lbl.TextColor3 = color or THEME.Text
+	lbl.TextXAlignment = align or Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Parent = parent
+	return lbl
+end
+
+local function makeButton(parent: Instance, text: string, bg: Color3, textColor: Color3?): TextButton
+	local btn = Instance.new("TextButton")
+	btn.BackgroundColor3 = bg
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = true
+	btn.Text = text
+	btn.TextSize = 11
+	btn.FontFace = THEME.FontBold
+	btn.TextColor3 = textColor or THEME.Text
+	addCorner(btn, 7)
+	btn.Parent = parent
+	return btn
+end
+
+-- Compact Window (fits comfortably on mobile landscape/portrait)
+local WIN_W, WIN_H = 330, 295
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.fromOffset(WIN_W, WIN_H)
+MainFrame.Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2)
+MainFrame.BackgroundColor3 = THEME.Bg
+MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+addCorner(MainFrame, 10)
+addStroke(MainFrame, THEME.Stroke, 1.4)
+
+local MainScale = Instance.new("UIScale")
+MainScale.Parent = MainFrame
+
+local function updateResponsiveScale()
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	local vp = cam.ViewportSize
+	if vp.X <= 0 or vp.Y <= 0 then
+		return
+	end
+	local sx = (vp.X - 18) / WIN_W
+	local sy = (vp.Y - 18) / WIN_H
+	MainScale.Scale = math.clamp(math.min(1, sx, sy), 0.72, 1)
+end
+
+updateResponsiveScale()
+if workspace.CurrentCamera then
+	table.insert(Connections, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale))
+end
+
+-- Compact Draggable Minimized Pill
+local MiniPill = makeButton(ScreenGui, "Aether AF", THEME.Panel, THEME.Accent)
+MiniPill.Name = "MiniPill"
+MiniPill.Size = UDim2.fromOffset(92, 28)
+MiniPill.Position = UDim2.new(0, 12, 0.5, -14)
+MiniPill.TextSize = 11
+MiniPill.Visible = Settings.uiMinimized == true
+addStroke(MiniPill, THEME.Accent, 1.2, 0.25)
+
+MainFrame.Visible = not MiniPill.Visible
+
+-- Toast Banner
+local ToastLabel = Instance.new("TextLabel")
+ToastLabel.Name = "Toast"
+ToastLabel.AnchorPoint = Vector2.new(0.5, 1)
+ToastLabel.Position = UDim2.new(0.5, 0, 1, -6)
+ToastLabel.Size = UDim2.new(1, -16, 0, 28)
+ToastLabel.TextWrapped = true
+ToastLabel.BackgroundColor3 = THEME.Card
+ToastLabel.BackgroundTransparency = 0.06
+ToastLabel.TextColor3 = THEME.Accent
+ToastLabel.FontFace = THEME.FontMed
+ToastLabel.TextSize = 11
+ToastLabel.Text = ""
+ToastLabel.Visible = false
+ToastLabel.ZIndex = 20
+addCorner(ToastLabel, 6)
+addStroke(ToastLabel, THEME.Accent, 1, 0.35)
+ToastLabel.Parent = MainFrame
+
+local toastSerial = 0
+UIHooks.notify = function(msg: string, color: Color3?)
+	toastSerial += 1
+	local mySerial = toastSerial
+	ToastLabel.Text = msg
+	ToastLabel.TextColor3 = color or THEME.Accent
+	ToastLabel.Visible = true
+	task.delay(2.6, function()
+		if toastSerial == mySerial then
+			ToastLabel.Visible = false
+		end
+	end)
+end
+
+-- Compact Header (34px)
+local Header = Instance.new("Frame")
+Header.Name = "Header"
+Header.Size = UDim2.new(1, 0, 0, 34)
+Header.BackgroundColor3 = THEME.Panel
+Header.BorderSizePixel = 0
+Header.Parent = MainFrame
+
+local HeaderTitle = makeLabel(Header, "Aether AF v2.6", 13, THEME.FontBold, THEME.Text)
+HeaderTitle.Position = UDim2.fromOffset(10, 2)
+HeaderTitle.Size = UDim2.new(1, -74, 0, 16)
+
+local HeaderSub = makeLabel(Header, "C1 • 00:00 • 1x", 10, THEME.FontMed, THEME.Accent)
+HeaderSub.Position = UDim2.fromOffset(10, 17)
+HeaderSub.Size = UDim2.new(1, -74, 0, 14)
+
+local MinBtn = makeButton(Header, "—", THEME.Card, THEME.SubText)
+MinBtn.Size = UDim2.fromOffset(24, 22)
+MinBtn.Position = UDim2.new(1, -54, 0.5, -11)
+
+local CloseBtn = makeButton(Header, "X", Color3.fromRGB(90, 32, 42), Color3.fromRGB(255, 165, 175))
+CloseBtn.Size = UDim2.fromOffset(24, 22)
+CloseBtn.Position = UDim2.new(1, -27, 0.5, -11)
+
+-- Dragging helper (works on Header & MiniPill with mobile touch)
+local function bindDrag(handle: GuiObject, target: GuiObject, onTap: (() -> ())?)
+	local dragging = false
+	local moved = false
+	local dragStart: Vector2? = nil
+	local startPos: UDim2? = nil
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = target.Position
+		end
+	end)
+
+	table.insert(Connections, UserInputService.InputChanged:Connect(function(input)
+		if not dragging or not dragStart or not startPos then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+			if delta.Magnitude > 6 then
+				moved = true
+			end
+			if moved then
+				target.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end))
+
+	table.insert(Connections, UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if dragging and not moved and onTap then
+				onTap()
+			end
+			dragging = false
+		end
+	end))
+end
+
+bindDrag(Header, MainFrame, nil)
+bindDrag(MiniPill, MiniPill, function()
+	Settings.uiMinimized = false
+	MiniPill.Visible = false
+	MainFrame.Visible = true
+	persistSettings()
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+	Settings.uiMinimized = true
+	MainFrame.Visible = false
+	MiniPill.Visible = true
+	persistSettings()
+end)
+
+local function cleanupAll()
+	alive = false
+	Settings.autoFarmEnabled = false
+	MatchState.replayGeneration += 1
+	stopPlayback("Unloaded")
+	if Recorder.isRecording then
+		stopRecording(false)
+	end
+	if BossRuntime.upgradeThread then
+		pcall(task.cancel, BossRuntime.upgradeThread)
+		BossRuntime.upgradeThread = nil
+	end
+	if fnSetFpsCap then
+		pcall(fnSetFpsCap, 0)
+	end
+	for _, conn in ipairs(Connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(Connections)
+	if ScreenGui and ScreenGui.Parent then
+		ScreenGui:Destroy()
+	end
+end
+_G.__AetherTD_AutoFarmCleanup = cleanupAll
+
+CloseBtn.MouseButton1Click:Connect(cleanupAll)
+
+-- Compact Tab Bar (26px)
+local TabBar = Instance.new("Frame")
+TabBar.Size = UDim2.new(1, -14, 0, 26)
+TabBar.Position = UDim2.fromOffset(7, 38)
+TabBar.BackgroundColor3 = THEME.Panel
+TabBar.BorderSizePixel = 0
+TabBar.Parent = MainFrame
+addCorner(TabBar, 7)
+addPadding(TabBar, 2, 3, 2, 3)
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 3)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabLayout.Parent = TabBar
+
+-- Content Container
+local ContentHolder = Instance.new("Frame")
+ContentHolder.Size = UDim2.new(1, -14, 1, -72)
+ContentHolder.Position = UDim2.fromOffset(7, 68)
+ContentHolder.BackgroundTransparency = 1
+ContentHolder.Parent = MainFrame
+
+local TabPages: { [string]: ScrollingFrame } = {}
+local TabButtons: { [string]: TextButton } = {}
+
+local function selectTab(name: string)
+	activeTabName = name
+	for tName, page in pairs(TabPages) do
+		page.Visible = (tName == name)
+	end
+	for tName, btn in pairs(TabButtons) do
+		local isSel = (tName == name)
+		btn.BackgroundColor3 = if isSel then THEME.AccentSoft else THEME.Panel
+		btn.TextColor3 = if isSel then THEME.Text else THEME.SubText
+	end
+	if name == "Recorder" and UIHooks.refreshRecorder then
+		UIHooks.refreshRecorder()
+	elseif name == "Boss" and UIHooks.refreshBoss then
+		UIHooks.refreshBoss()
+	elseif name == "Gameplays" and UIHooks.refreshGameplays then
+		UIHooks.refreshGameplays()
+	end
+end
+
+local TAB_DEFS = {
+	{ id = "Farm", title = "Farm", order = 1 },
+	{ id = "Recorder", title = "Record", order = 2 },
+	{ id = "Boss", title = "Boss", order = 3 },
+	{ id = "Gameplays", title = "Saved", order = 4 },
+	{ id = "Settings", title = "Config", order = 5 },
+}
+
+for _, def in ipairs(TAB_DEFS) do
+	local btn = makeButton(TabBar, def.title, THEME.Panel, THEME.SubText)
+	btn.Size = UDim2.new(0.2, -2.5, 1, 0)
+	btn.LayoutOrder = def.order
+	btn.TextSize = 10
+	btn.MouseButton1Click:Connect(function()
+		selectTab(def.id)
+	end)
+	TabButtons[def.id] = btn
+
+	local page = Instance.new("ScrollingFrame")
+	page.Name = def.id .. "Page"
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 3
+	page.ScrollBarImageColor3 = THEME.Stroke
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	page.CanvasSize = UDim2.new()
+	page.Visible = false
+	page.Parent = ContentHolder
+	addPadding(page, 1, 3, 10, 0)
+
+	local list = Instance.new("UIListLayout")
+	list.Padding = UDim.new(0, 6)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Parent = page
+
+	TabPages[def.id] = page
+end
+
+-- Reusable Compact UI Helpers
+local function createSectionCard(parent: Instance, title: string, order: number): Frame
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 0)
+	card.AutomaticSize = Enum.AutomaticSize.Y
+	card.BackgroundColor3 = THEME.Panel
+	card.BorderSizePixel = 0
+	card.LayoutOrder = order
+	card.Parent = parent
+	addCorner(card, 8)
+	addStroke(card, THEME.Stroke, 1, 0.4)
+	addPadding(card, 7, 8, 7, 8)
+
+	local lay = Instance.new("UIListLayout")
+	lay.Padding = UDim.new(0, 5)
+	lay.SortOrder = Enum.SortOrder.LayoutOrder
+	lay.Parent = card
+
+	if title ~= "" then
+		local hdr = makeLabel(card, title, 10, THEME.FontBold, THEME.Accent)
+		hdr.Size = UDim2.new(1, 0, 0, 13)
+		hdr.LayoutOrder = 0
+	end
+	return card
+end
+
+local function createToggleRow(parent: Instance, labelText: string, settingKey: string, order: number, onChanged: ((boolean) -> ())?): TextButton
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 25)
+	row.BackgroundColor3 = THEME.CardAlt
+	row.BorderSizePixel = 0
+	row.LayoutOrder = order
+	row.Parent = parent
+	addCorner(row, 6)
+	addPadding(row, 0, 6, 0, 8)
+
+	local lbl = makeLabel(row, labelText, 11, THEME.FontMed, THEME.Text)
+	lbl.Size = UDim2.new(1, -46, 1, 0)
+
+	local pill = makeButton(row, "", THEME.Card, THEME.Text)
+	pill.Size = UDim2.fromOffset(38, 18)
+	pill.Position = UDim2.new(1, -38, 0.5, -9)
+	addCorner(pill, 9)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(14, 14)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.BorderSizePixel = 0
+	knob.Parent = pill
+	addCorner(knob, 7)
+
+	local function syncVisual(instant: boolean?)
+		local on = Settings[settingKey] == true
+		local bg = if on then THEME.Good else Color3.fromRGB(54, 60, 78)
+		local pos = if on then UDim2.new(1, -16, 0.5, -7) else UDim2.new(0, 2, 0.5, -7)
+		if instant then
+			pill.BackgroundColor3 = bg
+			knob.Position = pos
+		else
+			TweenService:Create(pill, TweenInfo.new(0.14), { BackgroundColor3 = bg }):Play()
+			TweenService:Create(knob, TweenInfo.new(0.14), { Position = pos }):Play()
+		end
+	end
+
+	syncVisual(true)
+
+	pill.MouseButton1Click:Connect(function()
+		Settings[settingKey] = not (Settings[settingKey] == true)
+		syncVisual(false)
+		persistSettings()
+		if onChanged then
+			onChanged(Settings[settingKey])
+		end
+	end)
+
+	return pill
+end
+
+local function createCycleRow(parent: Instance, labelText: string, settingKey: string, options: { { label: string, value: any } }, order: number, onChanged: ((any) -> ())?)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 25)
+	row.BackgroundColor3 = THEME.CardAlt
+	row.BorderSizePixel = 0
+	row.LayoutOrder = order
+	row.Parent = parent
+	addCorner(row, 6)
+	addPadding(row, 0, 6, 0, 8)
+
+	local lbl = makeLabel(row, labelText, 11, THEME.FontMed, THEME.Text)
+	lbl.Size = UDim2.new(1, -86, 1, 0)
+
+	local btn = makeButton(row, "", THEME.Card, THEME.Accent)
+	btn.Size = UDim2.fromOffset(80, 19)
+	btn.Position = UDim2.new(1, -80, 0.5, -9.5)
+	btn.TextSize = 10
+	addStroke(btn, THEME.Stroke, 1, 0.3)
+
+	local function sync()
+		local cur = Settings[settingKey]
+		for _, opt in ipairs(options) do
+			if opt.value == cur then
+				btn.Text = opt.label
+				return
+			end
+		end
+		btn.Text = tostring(cur)
+	end
+
+	sync()
+
+	btn.MouseButton1Click:Connect(function()
+		local cur = Settings[settingKey]
+		local idx = 1
+		for i, opt in ipairs(options) do
+			if opt.value == cur then
+				idx = i
+				break
+			end
+		end
+		local nextOpt = options[(idx % #options) + 1]
+		Settings[settingKey] = nextOpt.value
+		sync()
+		persistSettings()
+		if onChanged then
+			onChanged(nextOpt.value)
+		end
+	end)
+end
+
+-- ────────────────────────────────────────────────────────────────────
+-- TAB 1: FARM
+-- ────────────────────────────────────────────────────────────────────
+
+local FarmPage = TabPages["Farm"]
+
+local FarmStatusCard = createSectionCard(FarmPage, "STATUS", 1)
+
+local FarmTopRow = Instance.new("Frame")
+FarmTopRow.Size = UDim2.new(1, 0, 0, 16)
+FarmTopRow.BackgroundTransparency = 1
+FarmTopRow.LayoutOrder = 1
+FarmTopRow.Parent = FarmStatusCard
+
+local FarmMacroLbl = makeLabel(FarmTopRow, "Macro: None", 11, THEME.FontBold, THEME.Text)
+FarmMacroLbl.Size = UDim2.new(0.62, 0, 1, 0)
+
+local FarmTimeLbl = makeLabel(FarmTopRow, "Base: --", 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+FarmTimeLbl.Position = UDim2.new(0.62, 0, 0, 0)
+FarmTimeLbl.Size = UDim2.new(0.38, 0, 1, 0)
+
+local FarmMidRow = Instance.new("Frame")
+FarmMidRow.Size = UDim2.new(1, 0, 0, 15)
+FarmMidRow.BackgroundTransparency = 1
+FarmMidRow.LayoutOrder = 2
+FarmMidRow.Parent = FarmStatusCard
+
+local FarmStepLbl = makeLabel(FarmMidRow, "Idle", 10, THEME.FontMed, THEME.SubText)
+FarmStepLbl.Size = UDim2.new(0.65, 0, 1, 0)
+
+local FarmWaveCashLbl = makeLabel(FarmMidRow, "W0 • $0", 10, THEME.FontMed, THEME.SubText, Enum.TextXAlignment.Right)
+FarmWaveCashLbl.Position = UDim2.new(0.65, 0, 0, 0)
+FarmWaveCashLbl.Size = UDim2.new(0.35, 0, 1, 0)
+
+local FarmBtnRow = Instance.new("Frame")
+FarmBtnRow.Size = UDim2.new(1, 0, 0, 28)
+FarmBtnRow.BackgroundTransparency = 1
+FarmBtnRow.LayoutOrder = 3
+FarmBtnRow.Parent = FarmStatusCard
+
+local FarmStartBtn = makeButton(FarmBtnRow, "START AUTO FARM", THEME.Good, Color3.fromRGB(14, 24, 18))
+FarmStartBtn.Size = UDim2.new(0.68, -3, 1, 0)
+
+local FarmPauseBtn = makeButton(FarmBtnRow, "PAUSE", THEME.Card, THEME.Text)
+FarmPauseBtn.Size = UDim2.new(0.32, -3, 1, 0)
+FarmPauseBtn.Position = UDim2.new(0.68, 3, 0, 0)
+addStroke(FarmPauseBtn, THEME.Stroke, 1)
+
+local function syncFarmButtons()
+	if Settings.autoFarmEnabled then
+		FarmStartBtn.Text = "STOP AUTO FARM"
+		FarmStartBtn.BackgroundColor3 = THEME.Danger
+		FarmStartBtn.TextColor3 = Color3.new(1, 1, 1)
+	else
+		FarmStartBtn.Text = "START AUTO FARM"
+		FarmStartBtn.BackgroundColor3 = THEME.Good
+		FarmStartBtn.TextColor3 = Color3.fromRGB(14, 24, 18)
+	end
+	FarmPauseBtn.Text = if PlayerRuntime.paused then "RESUME" else "PAUSE"
+	FarmPauseBtn.TextColor3 = if PlayerRuntime.paused then THEME.Warn else THEME.Text
+end
+
+local function activateAutoFarmOnStart()
+	local resultOpen, outcomeWin = findResultScreenState()
+	if resultOpen or MatchState.gameOver then
+		local resolvedWin = if outcomeWin ~= nil then outcomeWin else MatchState.lastOutcomeWin
+		if not MatchState.gameOver then
+			handleMatchEnded(resolvedWin == true, nil)
+		else
+			triggerAutoReplayLoop(resolvedWin)
+		end
+		return
+	end
+	applyPreferredSpeed()
+	tryAutoReady()
+	startPlayback()
+end
+
+FarmStartBtn.MouseButton1Click:Connect(function()
+	Settings.autoFarmEnabled = not Settings.autoFarmEnabled
+	persistSettings()
+	syncFarmButtons()
+	if Settings.autoFarmEnabled then
+		activateAutoFarmOnStart()
+	else
+		MatchState.replayGeneration += 1
+		stopPlayback("Stopped")
+	end
+end)
+
+FarmPauseBtn.MouseButton1Click:Connect(function()
+	if PlayerRuntime.running then
+		PlayerRuntime.paused = not PlayerRuntime.paused
+		syncFarmButtons()
+		if UIHooks.refreshStatus then
+			UIHooks.refreshStatus()
+		end
+	end
+end)
+
+local FarmAutoCard = createSectionCard(FarmPage, "AUTOMATION", 2)
+createToggleRow(FarmAutoCard, "Auto-Match Stage Macro", "autoMatchStage", 1, function()
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+end)
+createToggleRow(FarmAutoCard, "Auto Ready (Vote Start)", "autoReady", 2, function(on)
+	if on and Settings.autoFarmEnabled and MatchState.wave <= 0 then
+		tryAutoReady()
+	end
+end)
+createToggleRow(FarmAutoCard, "Auto Skip Wave", "autoSkipWave", 3)
+createToggleRow(FarmAutoCard, "Auto Replay on Win", "autoReplayWin", 4)
+createToggleRow(FarmAutoCard, "Auto Replay on Defeat", "autoReplayLoss", 5)
+createToggleRow(FarmAutoCard, "Auto Cast Ready Skills", "autoSkills", 6)
+createCycleRow(FarmAutoCard, "Auto Game Speed", "autoSpeed", {
+	{ label = "Off", value = 0 },
+	{ label = "1x", value = 1 },
+	{ label = "1.5x", value = 1.5 },
+	{ label = "2x (Pass)", value = 2 },
+}, 7, function()
+	if Settings.autoFarmEnabled then
+		applyPreferredSpeed()
+	end
+end)
+
+-- ────────────────────────────────────────────────────────────────────
+-- TAB 2: RECORD
+-- ────────────────────────────────────────────────────────────────────
+
+local RecPage = TabPages["Recorder"]
+
+local RecCtrlCard = createSectionCard(RecPage, "RECORDER (1X CLOCK)", 1)
+
+local RecTopRow = Instance.new("Frame")
+RecTopRow.Size = UDim2.new(1, 0, 0, 16)
+RecTopRow.BackgroundTransparency = 1
+RecTopRow.LayoutOrder = 1
+RecTopRow.Parent = RecCtrlCard
+
+local RecStatusLbl = makeLabel(RecTopRow, "Idle • C1Normal", 11, THEME.FontBold, THEME.Text)
+RecStatusLbl.Size = UDim2.new(0.62, 0, 1, 0)
+
+local RecTimerLbl = makeLabel(RecTopRow, "00:00.00 (1x)", 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+RecTimerLbl.Position = UDim2.new(0.62, 0, 0, 0)
+RecTimerLbl.Size = UDim2.new(0.38, 0, 1, 0)
+
+local RecSubLbl = makeLabel(RecCtrlCard, "0 actions • Speed switching supported", 10, THEME.FontMed, THEME.SubText)
+RecSubLbl.Size = UDim2.new(1, 0, 0, 14)
+RecSubLbl.LayoutOrder = 2
+
+local RecBtnRow = Instance.new("Frame")
+RecBtnRow.Size = UDim2.new(1, 0, 0, 28)
+RecBtnRow.BackgroundTransparency = 1
+RecBtnRow.LayoutOrder = 3
+RecBtnRow.Parent = RecCtrlCard
+
+local RecToggleBtn = makeButton(RecBtnRow, "START REC", THEME.Accent, Color3.fromRGB(10, 18, 28))
+RecToggleBtn.Size = UDim2.new(0.36, -2, 1, 0)
+
+local RecExtendBtn = makeButton(RecBtnRow, "EXTEND", THEME.AccentSoft, THEME.Text)
+RecExtendBtn.Size = UDim2.new(0.34, -2, 1, 0)
+RecExtendBtn.Position = UDim2.new(0.36, 2, 0, 0)
+addStroke(RecExtendBtn, THEME.Stroke, 1)
+
+local RecDiscardBtn = makeButton(RecBtnRow, "DISCARD", THEME.Card, THEME.SubText)
+RecDiscardBtn.Size = UDim2.new(0.30, -2, 1, 0)
+RecDiscardBtn.Position = UDim2.new(0.70, 2, 0, 0)
+addStroke(RecDiscardBtn, THEME.Stroke, 1)
+
+createToggleRow(RecCtrlCard, "Auto Record Next Match", "autoRecordNextMatch", 4)
+createToggleRow(RecCtrlCard, "Overwrite Existing Stage", "overwriteExistingLabel", 5)
+
+RecToggleBtn.MouseButton1Click:Connect(function()
+	if not Recorder.isRecording then
+		startRecording()
+	else
+		stopRecording(true)
+	end
+end)
+
+RecExtendBtn.MouseButton1Click:Connect(function()
+	extendRecordingFromPlayback()
+	syncFarmButtons()
+end)
+
+RecDiscardBtn.MouseButton1Click:Connect(function()
+	if Recorder.isRecording then
+		stopRecording(false)
+	end
+end)
+
+local RecLogCard = createSectionCard(RecPage, "RECENT ACTIONS", 2)
+local RecLogLbl = makeLabel(RecLogCard, "No actions yet.\nStart recording and place/upgrade towers.", 10, THEME.FontReg, THEME.SubText)
+RecLogLbl.Size = UDim2.new(1, 0, 0, 88)
+RecLogLbl.TextWrapped = true
+RecLogLbl.TextYAlignment = Enum.TextYAlignment.Top
+RecLogLbl.LayoutOrder = 1
+
+UIHooks.refreshRecorder = function()
+	local mapName, diff = getCurrentMapAndDifficulty()
+	local lbl = formatGameplayLabel(mapName, diff)
+	if Recorder.isRecording then
+		RecToggleBtn.Text = "STOP & SAVE"
+		RecToggleBtn.BackgroundColor3 = THEME.Danger
+		RecToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+		RecExtendBtn.Active = false
+		RecExtendBtn.TextColor3 = THEME.SubText
+		RecStatusLbl.Text = ("REC • %s"):format(Recorder.targetLabel)
+		RecStatusLbl.TextColor3 = THEME.Danger
+		RecTimerLbl.Text = ("%s (1x)"):format(formatClockPrecise(getRelativeClock()))
+		RecSubLbl.Text = ("%d actions • %s (%s)"):format(#Recorder.steps, Recorder.targetMap, Recorder.targetDiff)
+	else
+		RecToggleBtn.Text = "START REC"
+		RecToggleBtn.BackgroundColor3 = THEME.Accent
+		RecToggleBtn.TextColor3 = Color3.fromRGB(10, 18, 28)
+		local canExt = canExtendFromPlayback()
+		RecExtendBtn.Active = canExt
+		RecExtendBtn.BackgroundColor3 = if canExt then THEME.Good else THEME.Card
+		RecExtendBtn.TextColor3 = if canExt then Color3.fromRGB(12, 22, 16) else THEME.SubText
+		RecStatusLbl.Text = ("Ready • %s"):format(lbl)
+		RecStatusLbl.TextColor3 = THEME.Text
+		RecTimerLbl.Text = "00:00.00 (1x)"
+		RecSubLbl.Text = ("%s • %s"):format(mapName, diff)
+	end
+
+	if #Recorder.actionLogs > 0 then
+		RecLogLbl.Text = table.concat(Recorder.actionLogs, "\n")
+	else
+		RecLogLbl.Text = "No actions yet.\nStart recording and place/upgrade towers."
+	end
+end
+
+-- ────────────────────────────────────────────────────────────────────
+-- TAB 3: BOSS END-PATH AUTO SELL & MOVE
+-- ────────────────────────────────────────────────────────────────────
+
+local BossPage = TabPages["Boss"]
+
+local BossMainCard = createSectionCard(BossPage, "END-PATH BOSS MOVE", 1)
+
+local BossTopRow = Instance.new("Frame")
+BossTopRow.Size = UDim2.new(1, 0, 0, 30)
+BossTopRow.BackgroundTransparency = 1
+BossTopRow.LayoutOrder = 1
+BossTopRow.Parent = BossMainCard
+
+local BossStatusLbl = makeLabel(BossTopRow, "Status: Waiting", 10, THEME.FontBold, THEME.Text)
+BossStatusLbl.Size = UDim2.new(0.75, 0, 1, 0)
+BossStatusLbl.TextWrapped = true
+BossStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
+
+local BossWaveLbl = makeLabel(BossTopRow, "Last Wave: --", 10, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+BossWaveLbl.Position = UDim2.new(0.75, 0, 0, 0)
+BossWaveLbl.Size = UDim2.new(0.25, 0, 0, 14)
+
+createToggleRow(BossMainCard, "Auto Sell & Place at End Path", "bossAutoSellEnabled", 2)
+
+local SlotHeaderLbl = makeLabel(BossMainCard, "Select Loadout Slots to Auto-Sell & Move (1-5):", 10, THEME.FontMed, THEME.SubText)
+SlotHeaderLbl.Size = UDim2.new(1, 0, 0, 13)
+SlotHeaderLbl.LayoutOrder = 3
+
+local SlotBar = Instance.new("Frame")
+SlotBar.Size = UDim2.new(1, 0, 0, 26)
+SlotBar.BackgroundTransparency = 1
+SlotBar.LayoutOrder = 4
+SlotBar.Parent = BossMainCard
+
+local slotBarLayout = Instance.new("UIListLayout")
+slotBarLayout.FillDirection = Enum.FillDirection.Horizontal
+slotBarLayout.Padding = UDim.new(0, 4)
+slotBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
+slotBarLayout.Parent = SlotBar
+
+local SlotButtons: { [number]: TextButton } = {}
+for slotIdx = 1, 5 do
+	local sBtn = makeButton(SlotBar, tostring(slotIdx), THEME.Card, THEME.SubText)
+	sBtn.Size = UDim2.new(0.2, -3.2, 1, 0)
+	sBtn.LayoutOrder = slotIdx
+	sBtn.TextSize = 10
+	addStroke(sBtn, THEME.Stroke, 1, 0.3)
+
+	sBtn.MouseButton1Click:Connect(function()
+		local k = "bossSlot" .. slotIdx
+		Settings[k] = not (Settings[k] == true)
+		persistSettings()
+		if UIHooks.refreshBoss then
+			UIHooks.refreshBoss()
+		end
+	end)
+	SlotButtons[slotIdx] = sBtn
+end
+
+local BossSelectedLbl = makeLabel(BossMainCard, "Selected: None", 10, THEME.FontMed, THEME.Accent)
+BossSelectedLbl.Size = UDim2.new(1, 0, 0, 14)
+BossSelectedLbl.LayoutOrder = 5
+
+local BossBtnRow = Instance.new("Frame")
+BossBtnRow.Size = UDim2.new(1, 0, 0, 26)
+BossBtnRow.BackgroundTransparency = 1
+BossBtnRow.LayoutOrder = 6
+BossBtnRow.Parent = BossMainCard
+
+local BossNowBtn = makeButton(BossBtnRow, "SELL & MOVE NOW", THEME.Warn, Color3.fromRGB(20, 16, 10))
+BossNowBtn.Size = UDim2.new(0.68, -3, 1, 0)
+
+local BossRefreshBtn = makeButton(BossBtnRow, "SYNC SLOTS", THEME.Card, THEME.Text)
+BossRefreshBtn.Size = UDim2.new(0.32, -3, 1, 0)
+BossRefreshBtn.Position = UDim2.new(0.68, 3, 0, 0)
+addStroke(BossRefreshBtn, THEME.Stroke, 1)
+
+BossNowBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		executeBossEndPathMove(nil, true)
+	end)
+end)
+
+BossRefreshBtn.MouseButton1Click:Connect(function()
+	task.spawn(function()
+		refreshLoadoutCache()
+		notify("Synced loadout slots!", THEME.Accent)
+	end)
+end)
+
+local BossOptCard = createSectionCard(BossPage, "TRIGGER & UPGRADE", 2)
+createToggleRow(BossOptCard, "Wait Until Last Wave (Story/Raid)", "bossWaitLastWave", 1)
+createToggleRow(BossOptCard, "Auto Upgrade End-Path Units", "bossAutoUpgrade", 2)
+createCycleRow(BossOptCard, "Re-place Amount", "bossPlaceMode", {
+	{ label = "Sold Count", value = "SoldCount" },
+	{ label = "Max Allowed", value = "MaxAllowed" },
+}, 3)
+createCycleRow(BossOptCard, "Fallback Trigger %", "bossFallbackAlpha", {
+	{ label = "65%", value = 0.65 },
+	{ label = "72%", value = 0.72 },
+	{ label = "80%", value = 0.80 },
+	{ label = "90%", value = 0.90 },
+}, 4)
+
+local BossNoteLbl = makeLabel(BossOptCard, "3/3 end-path grid (uses max-upg range). Recorded if REC is ON; skipped during replay.", 9, THEME.FontReg, THEME.SubText)
+BossNoteLbl.Size = UDim2.new(1, 0, 0, 22)
+BossNoteLbl.TextWrapped = true
+BossNoteLbl.LayoutOrder = 5
+
+UIHooks.refreshBoss = function()
+	local totalW = getStageTotalWaves()
+	local curWave = math.max(MatchState.wave, GameClient.CurrentWave or 0)
+	BossWaveLbl.Text = if totalW then ("W%d/%d"):format(curWave, totalW) else ("W%d (Inf)"):format(curWave)
+	BossStatusLbl.Text = ("Status: %s"):format(BossRuntime.statusText)
+	BossStatusLbl.TextColor3 = if BossRuntime.triggeredThisMatch then THEME.Good else THEME.Text
+
+	local selNames = {}
+	for slotIdx = 1, 5 do
+		local isOn = Settings["bossSlot" .. slotIdx] == true
+		local info = BossRuntime.cachedLoadout[slotIdx]
+		local shortName = if info and info.name then string.sub(info.name, 1, 5) else "-"
+		local btn = SlotButtons[slotIdx]
+		btn.Text = ("%d:%s"):format(slotIdx, shortName)
+		btn.BackgroundColor3 = if isOn then THEME.Good else THEME.Card
+		btn.TextColor3 = if isOn then Color3.fromRGB(12, 22, 16) else THEME.SubText
+		if isOn then
+			table.insert(selNames, if info and info.name then ("%d:%s"):format(slotIdx, info.name) else ("Slot " .. slotIdx))
+		end
+	end
+
+	BossSelectedLbl.Text = if #selNames > 0 then ("Selected: " .. table.concat(selNames, ", ")) else "Selected: None (tap slots above)"
+	BossSelectedLbl.TextColor3 = if #selNames > 0 then THEME.Accent else THEME.SubText
+end
+
+-- ────────────────────────────────────────────────────────────────────
+-- TAB 4: SAVED GAMEPLAYS
+-- ────────────────────────────────────────────────────────────────────
+
+local LibraryPage = TabPages["Gameplays"]
+
+local LibHeaderCard = createSectionCard(LibraryPage, "", 1)
+local LibCountLbl = makeLabel(LibHeaderCard, "0 Saved • Base times at 1x speed", 10, THEME.FontMed, THEME.SubText)
+LibCountLbl.Size = UDim2.new(1, 0, 0, 14)
+LibCountLbl.LayoutOrder = 1
+
+local LibListHolder = Instance.new("Frame")
+LibListHolder.Size = UDim2.new(1, 0, 0, 0)
+LibListHolder.AutomaticSize = Enum.AutomaticSize.Y
+LibListHolder.BackgroundTransparency = 1
+LibListHolder.LayoutOrder = 2
+LibListHolder.Parent = LibraryPage
+
+local LibListLayout = Instance.new("UIListLayout")
+LibListLayout.Padding = UDim.new(0, 6)
+LibListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+LibListLayout.Parent = LibListHolder
+
+local pendingDeleteLabel: string? = nil
+
+UIHooks.refreshGameplays = function()
+	for _, child in ipairs(LibListHolder:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+
+	local keys = {}
+	for k in pairs(Gameplays) do
+		table.insert(keys, k)
+	end
+	table.sort(keys)
+
+	LibCountLbl.Text = ("%d Saved • Base time = 1x speed"):format(#keys)
+
+	if #keys == 0 then
+		local empty = createSectionCard(LibListHolder, "", 1)
+		local eLbl = makeLabel(empty, "No saved gameplays.\nRecord a match in the Record tab!", 11, THEME.FontMed, THEME.SubText)
+		eLbl.Size = UDim2.new(1, 0, 0, 32)
+		eLbl.TextWrapped = true
+		return
+	end
+
+	local currentStageLabel = formatGameplayLabel(getCurrentMapAndDifficulty())
+
+	for i, key in ipairs(keys) do
+		local rec = Gameplays[key]
+		local isSelected = (Settings.selectedGameplay == key)
+		local isCurrentStage = (key == currentStageLabel)
+
+		local card = Instance.new("Frame")
+		card.Size = UDim2.new(1, 0, 0, 58)
+		card.BackgroundColor3 = if isSelected then Color3.fromRGB(27, 42, 62) else THEME.Panel
+		card.BorderSizePixel = 0
+		card.LayoutOrder = i
+		card.Parent = LibListHolder
+		addCorner(card, 8)
+		addStroke(card, if isSelected then THEME.Accent else THEME.Stroke, if isSelected then 1.4 else 1, 0.25)
+		addPadding(card, 6, 8, 6, 8)
+
+		-- Clean split top row: Name (Left) + 1x Base Time (Right)
+		local topRow = Instance.new("Frame")
+		topRow.Size = UDim2.new(1, 0, 0, 15)
+		topRow.BackgroundTransparency = 1
+		topRow.Parent = card
+
+		local nameText = if isCurrentStage then ("%s [MATCH]"):format(key) else key
+		local titleLbl = makeLabel(topRow, nameText, 12, THEME.FontBold, if isCurrentStage then THEME.Good else THEME.Text)
+		titleLbl.Size = UDim2.new(0.62, 0, 1, 0)
+
+		local timeLbl = makeLabel(topRow, ("%s (1x)"):format(formatTime(rec.baseTime)), 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+		timeLbl.Position = UDim2.new(0.62, 0, 0, 0)
+		timeLbl.Size = UDim2.new(0.38, 0, 1, 0)
+
+		local stepCount = if type(rec.steps) == "table" then #rec.steps else 0
+		local infoText = ("%s • %s • %d steps • W%d"):format(
+			tostring(rec.map or "?"),
+			tostring(rec.difficulty or "?"),
+			stepCount,
+			tonumber(rec.waves) or 0
+		)
+		local infoLbl = makeLabel(card, infoText, 10, THEME.FontMed, THEME.SubText)
+		infoLbl.Position = UDim2.fromOffset(0, 15)
+		infoLbl.Size = UDim2.new(1, 0, 0, 13)
+
+		local selectBtn = makeButton(card, if isSelected then "SELECTED" else "SELECT", if isSelected then THEME.AccentSoft else THEME.Card, THEME.Text)
+		selectBtn.Size = UDim2.fromOffset(68, 18)
+		selectBtn.Position = UDim2.new(0, 0, 1, -18)
+		selectBtn.TextSize = 10
+
+		local playBtn = makeButton(card, "PLAY", THEME.Good, Color3.fromRGB(14, 24, 18))
+		playBtn.Size = UDim2.fromOffset(52, 18)
+		playBtn.Position = UDim2.new(0, 73, 1, -18)
+		playBtn.TextSize = 10
+
+		local isConfirm = (pendingDeleteLabel == key)
+		local delBtn = makeButton(
+			card,
+			if isConfirm then "CONFIRM?" else "DELETE",
+			if isConfirm then THEME.Danger else Color3.fromRGB(68, 30, 38),
+			Color3.fromRGB(255, 190, 195)
+		)
+		delBtn.Size = UDim2.fromOffset(66, 18)
+		delBtn.Position = UDim2.new(1, -66, 1, -18)
+		delBtn.TextSize = 10
+
+		selectBtn.MouseButton1Click:Connect(function()
+			Settings.selectedGameplay = key
+			Settings.autoMatchStage = false
+			persistSettings()
+			if UIHooks.refreshGameplays then
+				UIHooks.refreshGameplays()
+			end
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+			notify(("Selected %s"):format(key), THEME.Accent)
+		end)
+
+		playBtn.MouseButton1Click:Connect(function()
+			Settings.selectedGameplay = key
+			Settings.autoMatchStage = false
+			Settings.autoFarmEnabled = true
+			persistSettings()
+			syncFarmButtons()
+			stopPlayback("Switching")
+			activateAutoFarmOnStart()
+			selectTab("Farm")
+		end)
+
+		delBtn.MouseButton1Click:Connect(function()
+			if pendingDeleteLabel ~= key then
+				pendingDeleteLabel = key
+				if UIHooks.refreshGameplays then
+					UIHooks.refreshGameplays()
+				end
+				task.delay(3, function()
+					if pendingDeleteLabel == key then
+						pendingDeleteLabel = nil
+						if UIHooks.refreshGameplays then
+							UIHooks.refreshGameplays()
+						end
+					end
+				end)
+				return
+			end
+
+			pendingDeleteLabel = nil
+			Gameplays[key] = nil
+			if Settings.selectedGameplay == key then
+				Settings.selectedGameplay = ""
+				persistSettings()
+			end
+			persistGameplays(true)
+			notify(("Deleted %s"):format(key), THEME.Warn)
+			if UIHooks.refreshGameplays then
+				UIHooks.refreshGameplays()
+			end
+			if UIHooks.refreshStatus then
+				UIHooks.refreshStatus()
+			end
+		end)
+	end
+end
+
+-- ────────────────────────────────────────────────────────────────────
+-- TAB 4: CONFIG (FPS Cap, Anti-AFK, Delays, JSON Backup)
+-- ────────────────────────────────────────────────────────────────────
+
+local SettingsPage = TabPages["Settings"]
+
+local GenSetCard = createSectionCard(SettingsPage, "PERFORMANCE & AFK", 1)
+
+-- Custom FPS Cap row: -5 | [Input] | +5 | Off
+do
+	local fpsRow = Instance.new("Frame")
+	fpsRow.Size = UDim2.new(1, 0, 0, 26)
+	fpsRow.BackgroundColor3 = THEME.CardAlt
+	fpsRow.BorderSizePixel = 0
+	fpsRow.LayoutOrder = 1
+	fpsRow.Parent = GenSetCard
+	addCorner(fpsRow, 6)
+	addPadding(fpsRow, 0, 5, 0, 8)
+
+	local fpsLbl = makeLabel(fpsRow, "FPS Cap (0=Off)", 11, THEME.FontMed, THEME.Text)
+	fpsLbl.Size = UDim2.new(1, -130, 1, 0)
+
+	local minusBtn = makeButton(fpsRow, "-5", THEME.Card, THEME.Text)
+	minusBtn.Size = UDim2.fromOffset(26, 19)
+	minusBtn.Position = UDim2.new(1, -124, 0.5, -9.5)
+	minusBtn.TextSize = 10
+
+	local fpsInput = Instance.new("TextBox")
+	fpsInput.Size = UDim2.fromOffset(38, 19)
+	fpsInput.Position = UDim2.new(1, -95, 0.5, -9.5)
+	fpsInput.BackgroundColor3 = THEME.Bg
+	fpsInput.BorderSizePixel = 0
+	fpsInput.FontFace = THEME.FontBold
+	fpsInput.TextSize = 10
+	fpsInput.TextColor3 = THEME.Accent
+	fpsInput.ClearTextOnFocus = false
+	fpsInput.Parent = fpsRow
+	addCorner(fpsInput, 5)
+	addStroke(fpsInput, THEME.Stroke, 1, 0.3)
+
+	local plusBtn = makeButton(fpsRow, "+5", THEME.Card, THEME.Text)
+	plusBtn.Size = UDim2.fromOffset(26, 19)
+	plusBtn.Position = UDim2.new(1, -54, 0.5, -9.5)
+	plusBtn.TextSize = 10
+
+	local offBtn = makeButton(fpsRow, "Off", THEME.Card, THEME.Warn)
+	offBtn.Size = UDim2.fromOffset(25, 19)
+	offBtn.Position = UDim2.new(1, -25, 0.5, -9.5)
+	offBtn.TextSize = 10
+
+	local function syncFpsVisual()
+		local cur = Settings.fpsCap or 0
+		fpsInput.Text = if cur <= 0 then "0" else tostring(cur)
+		fpsInput.TextColor3 = if cur <= 0 then THEME.SubText else THEME.Good
+	end
+	syncFpsVisual()
+
+	local function setAndSaveFps(newVal: number)
+		applyFpsCap(newVal)
+		syncFpsVisual()
+		persistSettings()
+		if fnSetFpsCap then
+			notify(if Settings.fpsCap == 0 then "FPS Cap disabled" else ("FPS Cap set to %d"):format(Settings.fpsCap), THEME.Accent)
+		else
+			notify("FPS Cap saved (setfpscap N/A in Studio)", THEME.Warn)
+		end
+	end
+
+	minusBtn.MouseButton1Click:Connect(function()
+		local cur = Settings.fpsCap or 0
+		local nxt = if cur <= 5 then 0 else cur - 5
+		setAndSaveFps(nxt)
+	end)
+
+	plusBtn.MouseButton1Click:Connect(function()
+		local cur = Settings.fpsCap or 0
+		local nxt = if cur == 0 then 15 else math.min(240, cur + 5)
+		setAndSaveFps(nxt)
+	end)
+
+	offBtn.MouseButton1Click:Connect(function()
+		setAndSaveFps(0)
+	end)
+
+	fpsInput.FocusLost:Connect(function()
+		local parsed = tonumber(fpsInput.Text)
+		if parsed then
+			setAndSaveFps(parsed)
+		else
+			syncFpsVisual()
+		end
+	end)
+end
+
+createToggleRow(GenSetCard, "Anti-AFK Protection", "antiAfk", 2)
+createToggleRow(GenSetCard, ("AutoSave (%s)"):format(lastSaveLabel), "autoSave", 3, function(on)
+	if on then
+		persistSettings(true)
+		persistGameplays(true)
+	end
+end)
+
+local TimingSetCard = createSectionCard(SettingsPage, "TIMING & ENDLESS", 2)
+createCycleRow(TimingSetCard, "Auto Ready Delay", "readyDelay", {
+	{ label = "0.5s", value = 0.5 },
+	{ label = "1.0s", value = 1.0 },
+	{ label = "2.0s", value = 2.0 },
+	{ label = "3.0s", value = 3.0 },
+}, 1)
+createCycleRow(TimingSetCard, "Auto Skip Delay", "skipDelay", {
+	{ label = "0.2s", value = 0.2 },
+	{ label = "0.5s", value = 0.5 },
+	{ label = "1.0s", value = 1.0 },
+	{ label = "2.0s", value = 2.0 },
+}, 2)
+createCycleRow(TimingSetCard, "Auto Replay Delay", "replayDelay", {
+	{ label = "1.0s", value = 1.0 },
+	{ label = "2.0s", value = 2.0 },
+	{ label = "4.0s", value = 4.0 },
+	{ label = "6.0s", value = 6.0 },
+}, 3)
+createCycleRow(TimingSetCard, "Endless Restart", "endlessRestartWave", {
+	{ label = "Off", value = 0 },
+	{ label = "Wave 25", value = 25 },
+	{ label = "Wave 40", value = 40 },
+	{ label = "Wave 50", value = 50 },
+	{ label = "Wave 75", value = 75 },
+	{ label = "Wave 100", value = 100 },
+}, 4)
+
+local BackupCard = createSectionCard(SettingsPage, "JSON BACKUP", 3)
+local JsonBox = Instance.new("TextBox")
+JsonBox.Size = UDim2.new(1, 0, 0, 40)
+JsonBox.BackgroundColor3 = THEME.Card
+JsonBox.BorderSizePixel = 0
+JsonBox.TextColor3 = THEME.Text
+JsonBox.PlaceholderText = "Export or paste JSON here..."
+JsonBox.PlaceholderColor3 = THEME.SubText
+JsonBox.Text = ""
+JsonBox.TextSize = 10
+JsonBox.FontFace = THEME.FontReg
+JsonBox.TextWrapped = true
+JsonBox.ClearTextOnFocus = false
+JsonBox.TextXAlignment = Enum.TextXAlignment.Left
+JsonBox.TextYAlignment = Enum.TextYAlignment.Top
+JsonBox.LayoutOrder = 1
+JsonBox.Parent = BackupCard
+addCorner(JsonBox, 6)
+addPadding(JsonBox, 4, 6, 4, 6)
+addStroke(JsonBox, THEME.Stroke, 1)
+
+local BackupBtnRow = Instance.new("Frame")
+BackupBtnRow.Size = UDim2.new(1, 0, 0, 24)
+BackupBtnRow.BackgroundTransparency = 1
+BackupBtnRow.LayoutOrder = 2
+BackupBtnRow.Parent = BackupCard
+
+local ExportBtn = makeButton(BackupBtnRow, "EXPORT", THEME.AccentSoft, THEME.Text)
+ExportBtn.Size = UDim2.new(0.5, -3, 1, 0)
+
+local ImportBtn = makeButton(BackupBtnRow, "IMPORT", THEME.Card, THEME.Accent)
+ImportBtn.Size = UDim2.new(0.5, -3, 1, 0)
+ImportBtn.Position = UDim2.new(0.5, 3, 0, 0)
+addStroke(ImportBtn, THEME.Stroke, 1)
+
+ExportBtn.MouseButton1Click:Connect(function()
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode({ settings = Settings, gameplays = Gameplays })
+	end)
+	if ok and type(encoded) == "string" then
+		JsonBox.Text = encoded
+		if fnSetclipboard then
+			pcall(fnSetclipboard, encoded)
+			notify("JSON copied to clipboard", THEME.Good)
+		else
+			notify("JSON exported to box", THEME.Accent)
+		end
+	end
+end)
+
+ImportBtn.MouseButton1Click:Connect(function()
+	local raw = JsonBox.Text
+	if raw == "" then
+		notify("Paste JSON first!", THEME.Warn)
+		return
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not ok or type(decoded) ~= "table" then
+		notify("Invalid JSON!", THEME.Danger)
+		return
+	end
+	if type(decoded.settings) == "table" then
+		for k, v in pairs(DEFAULT_SETTINGS) do
+			if decoded.settings[k] ~= nil and typeof(decoded.settings[k]) == typeof(v) then
+				Settings[k] = decoded.settings[k]
+			end
+		end
+	end
+	if type(decoded.gameplays) == "table" then
+		for k, v in pairs(decoded.gameplays) do
+			if type(v) == "table" and type(v.steps) == "table" then
+				Gameplays[k] = v
+			end
+		end
+	end
+	applyFpsCap(Settings.fpsCap)
+	persistSettings(true)
+	persistGameplays(true)
+	syncFarmButtons()
+	if UIHooks.refreshGameplays then
+		UIHooks.refreshGameplays()
+	end
+	if UIHooks.refreshStatus then
+		UIHooks.refreshStatus()
+	end
+	notify("Imported backup!", THEME.Good)
+end)
+
+table.insert(Connections, UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then
+		return
+	end
+	local keyEnum = (Enum.KeyCode :: any)[Settings.toggleKey] or Enum.KeyCode.RightShift
+	if input.KeyCode == keyEnum then
+		local show = not MainFrame.Visible
+		MainFrame.Visible = show
+		MiniPill.Visible = not show
+	end
+end))
+
+-- ════════════════════════════════════════════════════════════════════
+-- 9. LIVE STATUS REFRESH & STARTUP
+-- ════════════════════════════════════════════════════════════════════
+
+UIHooks.refreshStatus = function()
+	local mapName, diff = getCurrentMapAndDifficulty()
+	local stageLabel = formatGameplayLabel(mapName, diff)
+	local clk = if MatchState.wave > 0 then formatTime(getRelativeClock()) else "Ready"
+	local spd = 1
+	pcall(function()
+		spd = TimeService:GetGameSpeed()
+	end)
+
+	HeaderSub.Text = ("%s • %s • %gx"):format(stageLabel, clk, spd)
+
+	local rec = getActiveGameplayRecord()
+	if rec then
+		FarmMacroLbl.Text = ("Macro: %s"):format(tostring(rec.label))
+		FarmMacroLbl.TextColor3 = THEME.Text
+		FarmTimeLbl.Text = ("Base: %s (1x)"):format(formatTime(rec.baseTime))
+	else
+		FarmMacroLbl.Text = ("Macro: None (%s)"):format(stageLabel)
+		FarmMacroLbl.TextColor3 = THEME.Warn
+		FarmTimeLbl.Text = "Base: --"
+	end
+
+	FarmStepLbl.Text = PlayerRuntime.statusText
+	FarmWaveCashLbl.Text = ("W%d • $%d"):format(MatchState.wave, getCash())
+	if Recorder.isRecording and activeTabName == "Recorder" then
+		UIHooks.refreshRecorder()
+	end
+end
+
+-- Sync initial match state if loaded mid-game or on Result screen
+if GameClient.IsGameStarted then
+	MatchState.inMatch = true
+	MatchState.wave = GameClient.CurrentWave or 1
+	MatchState.waitingForWave1 = false
+	MatchState.matchStartClock = getClockNow()
+else
+	local resultOpen, outcomeWin = findResultScreenState()
+	if resultOpen then
+		MatchState.gameOver = true
+		MatchState.lastOutcomeWin = outcomeWin
+	end
+end
+
+selectTab("Farm")
+syncFarmButtons()
+task.spawn(refreshLoadoutCache)
+UIHooks.refreshStatus()
+UIHooks.refreshRecorder()
+UIHooks.refreshBoss()
+UIHooks.refreshGameplays()
+
+if Settings.autoFarmEnabled then
+	activateAutoFarmOnStart()
+end
+
+notify("Aether AF v2.6 ready!", THEME.Good)
