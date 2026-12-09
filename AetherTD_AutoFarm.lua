@@ -1331,17 +1331,18 @@ local function startPlayback()
 					end
 					lastIdx += 1
 				end
-			elseif batchId == nil and (step.type == "Sell" or step.type == "Place") then
-				-- Older recordings have no batch metadata. Overlap independent actions
-				-- only within a short recorded interval and keep each original timestamp.
-				-- Targets and upgrades stay in their tower’s worker chain.
+			elseif batchId == nil and (step.type == "Sell" or step.type == "Place" or step.type == "Upgrade") then
+				-- Legacy sells/places keep their short grouping window. Upgrade/target
+				-- phases use timed per-tower chains until the next action/wave boundary,
+				-- so confirmation waits on one tower cannot delay another tower.
 				while lastIdx < #steps do
 					local nextStep = steps[lastIdx + 1]
-					local compatible = nextStep.type == step.type or (step.type == "Place"
+					local compatible = nextStep.type == step.type or ((step.type == "Place" or step.type == "Upgrade")
 						and (nextStep.type == "Target" or nextStep.type == "Upgrade"))
 					if nextStep.batchId ~= nil or not compatible
 						or nextStep.preWave ~= step.preWave or nextStep.wave ~= step.wave
-						or math.abs((tonumber(nextStep.t) or 0) - (tonumber(step.t) or 0)) > 0.2 then
+						or (step.type ~= "Upgrade"
+							and math.abs((tonumber(nextStep.t) or 0) - (tonumber(step.t) or 0)) > 0.2) then
 						break
 					end
 					lastIdx += 1
