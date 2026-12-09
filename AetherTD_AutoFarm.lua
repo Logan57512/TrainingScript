@@ -222,6 +222,7 @@ local DEFAULT_SETTINGS = {
 	bossSlot5 = false,
 	bossWaitLastWave = true,
 	bossFallbackAlpha = 0.72,
+	bossUsePercentFallback = false,
 	bossAutoUpgrade = true,
 	bossPlaceMode = "SoldCount", -- "SoldCount" or "MaxAllowed"
 	uiMinimized = false,
@@ -1506,6 +1507,8 @@ end
 local BossRuntime = {
 	activeBosses = {} :: { [number]: { obj: any, everInRange: boolean, hadTowerAhead: boolean? } },
 	triggeredThisMatch = false,
+	movedTowerIds = {} :: { [number]: boolean },
+	retryAt = 0,
 	executing = false,
 	statusText = "Waiting",
 	cachedLoadout = {} :: { [number]: { name: string, key: string? } },
@@ -2008,7 +2011,7 @@ local function startEndPathUpgradeLoop()
 	end)
 end
 
-local function executeBossEndPathMove(preferredPathId: number?, isManual: boolean?)
+local function executeBossEndPathMove(preferredPathId: number?, isManual: boolean?, towerFilter: { [number]: boolean }?)
 	if BossRuntime.executing then
 		return
 	end
@@ -2022,8 +2025,27 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 		return
 	end
 
+	if towerFilter then
+		-- An automatic pass includes only tower instances whose coverage was passed.
+		local filteredSlots = {}
+		for _, slot in ipairs(selectedSlots) do
+			for towerId in pairs(towerFilter) do
+				local tower = TowerClient.ActiveTowers[towerId]
+				if tower and tower.Owner == LocalPlayer and tower.Name == slot.towerName
+					and not BossRuntime.movedTowerIds[towerId] then
+					table.insert(filteredSlots, slot)
+					break
+				end
+			end
+		end
+		selectedSlots = filteredSlots
+		if #selectedSlots == 0 then
+			return
+		end
+	end
+
 	BossRuntime.executing = true
-	BossRuntime.triggeredThisMatch = true
+	local moveGeneration = MatchState.replayGeneration
 	BossRuntime.statusText = "Selling selected units..."
 	if UIHooks.refreshBoss then
 		UIHooks.refreshBoss()
@@ -2048,10 +2070,13 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 
 	-- Collect & sell all active towers matching selected slots (also save positions as Layer 3 fallback)
 	local toSellIds = {}
+	local soldNames = {}
 	local soldPositions: { Vector3 } = {}
 	for towerId, tData in pairs(TowerClient.ActiveTowers) do
-		if type(tData) == "table" and tData.Owner == LocalPlayer and selectedByName[tData.Name] then
+		if type(tData) == "table" and tData.Owner == LocalPlayer and selectedByName[tData.Name]
+			and (not towerFilter or (towerFilter[towerId] and not BossRuntime.movedTowerIds[towerId])) then
 			table.insert(toSellIds, towerId)
+			soldNames[towerId] = tData.Name
 			if typeof(tData.Position) == "Vector3" then
 				table.insert(soldPositions, tData.Position)
 			end
@@ -2098,6 +2123,29 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 		end
 	end
 
+	if moveGeneration ~= MatchState.replayGeneration or not alive or (not isManual and MatchState.gameOver) then
+		if Recorder.actionBatch == recordingBatch then
+			Recorder.actionBatch = nil
+		end
+		if moveGeneration == MatchState.replayGeneration then
+			BossRuntime.executing = false
+		end
+		return
+	end
+
+	-- Automatic relocation replaces only confirmed sales, even in Max Allowed mode.
+	if towerFilter then
+		for _, meta in pairs(selectedByName) do
+			meta.soldCount = 0
+		end
+		for _, towerId in ipairs(toSellIds) do
+			if not TowerClient.ActiveTowers[towerId] then
+				selectedByName[soldNames[towerId]].soldCount += 1
+				BossRuntime.movedTowerIds[towerId] = true
+			end
+		end
+	end
+
 	-- Determine target path (active boss's pathId or fallback path 1)
 	local targetPathId = preferredPathId
 	if not targetPathId then
@@ -2125,7 +2173,9 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 
 	-- Build placement queue ordered by selected slot # (1..5), pre-planning the end-path kill zone
 	-- and placing from furthest spot in that zone -> closest to the base crystal so units hit the boss earlier.
-	table.clear(BossRuntime.endPathTowerIds)
+	if not towerFilter then
+		table.clear(BossRuntime.endPathTowerIds)
+	end
 	local placedTotal = 0
 	local lastFailReason: string? = nil
 
@@ -2140,8 +2190,8 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 		local meta = selectedByName[slotInfo.towerName]
 		local cfg = TowerData.ByName[slotInfo.towerName]
 		local maxTowers = if cfg and cfg.MaxTowers then cfg.MaxTowers else 1
-		local desiredCount = if Settings.bossPlaceMode == "MaxAllowed"
-			then maxTowers
+		local desiredCount = if towerFilter then math.clamp(meta.soldCount, 0, maxTowers)
+			elseif Settings.bossPlaceMode == "MaxAllowed" then maxTowers
 			else math.clamp(math.max(1, meta and meta.soldCount or 1), 1, maxTowers)
 		local placeCost = if cfg and cfg.Stats and cfg.Stats[0] then cfg.Stats[0].Cost else 0
 
@@ -2253,6 +2303,10 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 			local pending = #parallelJobs
 			for _, job in ipairs(parallelJobs) do
 				task.spawn(function()
+					if moveGeneration ~= MatchState.replayGeneration or not alive or (not isManual and MatchState.gameOver) then
+						pending -= 1
+						return
+					end
 					local okCall, okPlace, newTowerId, placeErr = pcall(placeTowerDirect, {
 						towerName = job.plan.slotInfo.towerName,
 						towerKey = job.plan.slotInfo.towerKey,
@@ -2261,9 +2315,14 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 						z = job.spot.Z,
 					}, job.plan.preResolved)
 
+					if moveGeneration ~= MatchState.replayGeneration then
+						pending -= 1
+						return
+					end
 					if okCall and okPlace and newTowerId then
 						placedTotal += 1
 						table.insert(BossRuntime.endPathTowerIds, newTowerId)
+						BossRuntime.movedTowerIds[newTowerId] = true
 						local meta = job.plan.meta
 						if meta and meta.lastTarget and meta.lastTarget ~= "First" then
 							task.spawn(function()
@@ -2290,7 +2349,7 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 			local slotInfo = plan.slotInfo
 			local meta = plan.meta
 			for _ = 1, rem.count do
-				if not alive then
+				if not alive or moveGeneration ~= MatchState.replayGeneration then
 					lastFailReason = "Script stopped"
 					break
 				end
@@ -2360,6 +2419,7 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 				if okPlace and newTowerId then
 					placedTotal += 1
 					table.insert(BossRuntime.endPathTowerIds, newTowerId)
+					BossRuntime.movedTowerIds[newTowerId] = true
 					if meta and meta.lastTarget and meta.lastTarget ~= "First" then
 						task.spawn(function()
 							pcall(TowerClient.RequestSetTargetMode, newTowerId, meta.lastTarget)
@@ -2376,11 +2436,16 @@ local function executeBossEndPathMove(preferredPathId: number?, isManual: boolea
 		lastFailReason = ("ERR:%s"):format(tostring(loopErr))
 	end
 
+	if moveGeneration ~= MatchState.replayGeneration then
+		return
+	end
 	if Recorder.actionBatch == recordingBatch then
 		Recorder.actionBatch = nil
 	end
 	BossRuntime.executing = false
+	BossRuntime.retryAt = os.clock() + 0.5
 	if placedTotal > 0 then
+		BossRuntime.triggeredThisMatch = true
 		BossRuntime.statusText = ("Moved %d unit(s) to End!"):format(placedTotal)
 		notify(("End-Path: Sold %d, Placed %d"):format(#toSellIds, placedTotal), THEME.Good)
 	else
@@ -2397,160 +2462,150 @@ end
 
 local function evaluateBossEndPathTrigger()
 	if not Settings.bossAutoSellEnabled then
-		if not BossRuntime.triggeredThisMatch then
-			BossRuntime.statusText = "Boss Auto-Sell OFF"
-		end
+		BossRuntime.statusText = "Boss Auto-Sell OFF"
 		return
 	end
-	if BossRuntime.triggeredThisMatch or BossRuntime.executing then
+	if BossRuntime.executing or os.clock() < BossRuntime.retryAt then
 		return
 	end
 	if MatchState.gameOver then
-		if GameClient.IsGameStarted then
-			MatchState.gameOver = false
-		else
-			BossRuntime.statusText = "Match ended (GameOver)"
-			return
-		end
+		BossRuntime.statusText = "Match ended (GameOver)"
+		return
 	end
 
-	local selectedSlots = getSelectedBossSlots()
-	if #selectedSlots == 0 then
+	local selectedNames = {}
+	for _, slot in ipairs(getSelectedBossSlots()) do
+		selectedNames[slot.towerName] = true
+	end
+	if not next(selectedNames) then
 		BossRuntime.statusText = "Select slot(s) 1-5"
 		return
 	end
 
-	local waveEligible = isBossWaveEligible()
+	local towers = {}
+	for towerId, tower in pairs(TowerClient.ActiveTowers) do
+		if type(tower) == "table" and tower.Owner == LocalPlayer and selectedNames[tower.Name]
+			and not BossRuntime.movedTowerIds[towerId] then
+			towers[towerId] = tower
+		end
+	end
+	if not next(towers) then
+		BossRuntime.statusText = "Selected towers relocated or not placed"
+		return
+	end
 
 	syncActiveBossesFromWorkspace()
-	if not next(BossRuntime.activeBosses) then
-		BossRuntime.statusText = ("W%d: No boss live"):format(math.max(MatchState.wave, GameClient.CurrentWave or 0))
-		return
-	end
-
-	-- Collect local towers (both selected-slot towers and all local combat towers)
-	local selectedNames: { [string]: boolean } = {}
-	for _, s in ipairs(selectedSlots) do
-		selectedNames[s.towerName] = true
-	end
-
-	local checkTowers = {}
-	local anySelectedTowerPlaced = false
-	for _, tData in pairs(TowerClient.ActiveTowers) do
-		if type(tData) == "table" and tData.Owner == LocalPlayer then
-			if selectedNames[tData.Name] then
-				anySelectedTowerPlaced = true
-				table.insert(checkTowers, tData)
-			end
-		end
-	end
-	if not anySelectedTowerPlaced then
-		for _, tData in pairs(TowerClient.ActiveTowers) do
-			if type(tData) == "table" and tData.Owner == LocalPlayer then
-				table.insert(checkTowers, tData)
-			end
-		end
-	end
-	if #checkTowers == 0 then
-		BossRuntime.statusText = "No towers placed"
-		return
-	end
-
-	-- Check each live boss: did it pass all units and leave their range?
+	local waveEligible = isBossWaveEligible()
+	local liveBosses = {}
+	local coverage = {}
 	for enemyId, entry in pairs(BossRuntime.activeBosses) do
-		local bossObj = entry.obj
-		if not bossObj or not bossObj.Model or not bossObj.Model.Parent or (bossObj.Health and bossObj.Health <= 0) then
+		local boss = entry.obj
+		if not boss or not boss.Model or not boss.Model.Parent or (boss.Health and boss.Health <= 0) then
 			BossRuntime.activeBosses[enemyId] = nil
 			continue
 		end
-
-		local bossPos = getBossWorldPosition(bossObj)
-		if not bossPos then
-			continue
+		local position = getBossWorldPosition(boss)
+		if not position then
+			-- Incomplete boss data must not authorize a sale.
+			BossRuntime.statusText = "Waiting for boss position"
+			return
 		end
-
-		local inAnyRange = false
-		for _, tData in ipairs(checkTowers) do
-			if isBossInTowerRange(bossPos, tData) then
-				inAnyRange = true
-				entry.everInRange = true
-				break
-			end
-		end
-
-		local alpha = bossObj.PathAlpha
+		entry.towers = entry.towers or {}
+		local alpha = boss.PathAlpha
 		if type(alpha) ~= "number" then
-			alpha = 0
-			pcall(function()
-				local p = GetPath:Get(bossObj.PathId or 1)
-				if p then
-					local _, cAlpha = p:CalculateClosestPoint(bossPos)
-					if type(cAlpha) == "number" then
-						alpha = cAlpha
-					end
-				end
+			local ok, _, closestAlpha = pcall(function()
+				return GetPath:Get(boss.PathId or 1):CalculateClosestPoint(position)
 			end)
+			alpha = ok and closestAlpha or nil
 		end
+		if type(alpha) ~= "number" or alpha ~= alpha then
+			BossRuntime.statusText = "Waiting for boss path progress"
+			return
+		end
+		alpha = math.clamp(alpha, 0, 1)
+		table.insert(liveBosses, { id = enemyId })
 
-		if inAnyRange then
-			entry.hadTowerAhead = true
-			BossRuntime.statusText = ("Boss in range (%.0f%%)"):format(alpha * 100)
-		else
-			-- Sample the remaining path to check for future tower coverage.
-			-- Avoids false delays on S-curves/bends where CalculateClosestPoint snaps to an adjacent lane.
-			local canBeHitAhead = false
-			local aheadChecked = false
-			pcall(function()
-				local p = GetPath:Get(bossObj.PathId or 1)
-				if p then
-					local distanceLeft = p:GetPathLength() * (1 - alpha)
-					local spacing = math.huge
-					for _, tower in ipairs(checkTowers) do
-						local range = tower.Stats and tower.Stats.Range
-						if type(range) == "number" and range > 0 then
-							spacing = math.min(spacing, range / 3)
-						end
+		for towerId, tower in pairs(towers) do
+			local history = entry.towers[towerId] or { seenCoverage = false }
+			entry.towers[towerId] = history
+			local inRange = isBossInTowerRange(position, tower)
+			local ahead = false
+			local checked, pathError = pcall(function()
+				local path = GetPath:Get(boss.PathId or 1)
+				assert(path, "Missing boss path")
+				local range = tower.Stats and tower.Stats.Range
+				assert(type(range) == "number" and range > 0, "Missing tower range")
+				local remaining = path:GetPathLength() * (1 - alpha)
+				local samples = math.max(1, math.ceil(remaining / math.max(0.5, range / 3)))
+				for sample = 1, samples do
+					local point = path:CalculateUniformPosition(alpha + (1 - alpha) * sample / samples)
+					assert(typeof(point) == "Vector3", "Missing path sample")
+					if isBossInTowerRange(point, tower) then
+						ahead = true
+						break
 					end
-					local samples = math.max(1, math.ceil(distanceLeft / math.max(0.5, spacing)))
-					for sample = 1, samples do
-						local a = alpha + (1 - alpha) * sample / samples
-						local pt = p:CalculateUniformPosition(a)
-						if typeof(pt) == "Vector3" then
-							for _, tData in ipairs(checkTowers) do
-								if isBossInTowerRange(pt, tData) then
-									canBeHitAhead = true
-									break
-								end
-							end
-						end
-						if canBeHitAhead then
-							break
-						end
-					end
-					aheadChecked = true
 				end
 			end)
-
-			if canBeHitAhead then
-				entry.hadTowerAhead = true
+			history.seenCoverage = history.seenCoverage or inRange or ahead
+			local passed = history.seenCoverage and not inRange and not ahead and checked
+			if not checked and Settings.bossUsePercentFallback and history.seenCoverage and not inRange then
+				passed = alpha >= Settings.bossFallbackAlpha
 			end
-
-			local passedAllTowers = aheadChecked and (not canBeHitAhead) and (entry.everInRange or entry.hadTowerAhead)
-			local passedDefense = passedAllTowers or (not aheadChecked and entry.everInRange and alpha >= Settings.bossFallbackAlpha)
-			if passedDefense and waveEligible and (bossObj.MoveDirection or 1) > 0 then
-				BossRuntime.statusText = ("Boss passed (%.0f%%) - Moving!"):format(alpha * 100)
-				task.spawn(executeBossEndPathMove, bossObj.PathId)
-				return
-			elseif not waveEligible then
-				BossRuntime.statusText = ("Boss tracked · Wait W%d/%s"):format(
-					math.max(MatchState.wave, GameClient.CurrentWave or 0), tostring(getStageTotalWaves() or "?"))
-			elseif canBeHitAhead then
-				BossRuntime.statusText = ("Boss %.0f%% (Approaching)"):format(alpha * 100)
-			else
-				BossRuntime.statusText = ("Boss %.0f%% (Trig %.0f%%)"):format(alpha * 100, Settings.bossFallbackAlpha * 100)
+			coverage[towerId] = coverage[towerId] or {}
+			coverage[towerId][enemyId] = {
+				passed = passed and (boss.MoveDirection or 1) > 0,
+				hadCoverage = history.seenCoverage,
+				known = checked or passed,
+				pathId = boss.PathId or 1,
+			}
+			if not checked then
+				BossRuntime.statusText = "Waiting for range/path data"
+				local message = tostring(pathError)
+				if BossRuntime.lastError ~= message then
+					BossRuntime.lastError = message
+					warn("[AetherTD Boss] " .. message)
+				end
 			end
 		end
 	end
+
+	if #liveBosses == 0 then
+		BossRuntime.statusText = "Waiting for a live boss"
+		return
+	end
+	if not waveEligible then
+		BossRuntime.statusText = ("Boss tracked · Wait W%d/%s"):format(
+			math.max(MatchState.wave, GameClient.CurrentWave or 0), tostring(getStageTotalWaves() or "?"))
+		return
+	end
+
+	-- Each tower becomes eligible independently. A second live boss that can
+	-- still use its coverage keeps that tower in place.
+	local dueByPath = {}
+	for towerId in pairs(towers) do
+		local passedPath = nil
+		local blocked = false
+		for _, bossInfo in ipairs(liveBosses) do
+			local state = coverage[towerId][bossInfo.id]
+			if not state or not state.known or (state.hadCoverage and not state.passed) then
+				blocked = true
+				break
+			end
+			if state.passed then
+				passedPath = state.pathId
+			end
+		end
+		if passedPath and not blocked then
+			dueByPath[passedPath] = dueByPath[passedPath] or {}
+			dueByPath[passedPath][towerId] = true
+		end
+	end
+	for pathId, due in pairs(dueByPath) do
+		BossRuntime.statusText = "Relocating towers passed by boss"
+		task.spawn(executeBossEndPathMove, pathId, false, due)
+		return
+	end
+	BossRuntime.statusText = "Tracking each selected tower's coverage"
 end
 
 local function monitorBossEndPath()
@@ -2739,6 +2794,8 @@ table.insert(Connections, ClientSignals.Restarted:Connect(function()
 	table.clear(BossRuntime.activeBosses)
 	table.clear(BossRuntime.endPathTowerIds)
 	BossRuntime.triggeredThisMatch = false
+	table.clear(BossRuntime.movedTowerIds)
+	BossRuntime.retryAt = 0
 	BossRuntime.executing = false
 	BossRuntime.statusText = "Waiting"
 	if BossRuntime.upgradeThread then
@@ -2798,7 +2855,7 @@ task.spawn(function()
 		if not alive then
 			break
 		end
-		if Settings.bossAutoSellEnabled and not BossRuntime.triggeredThisMatch and not BossRuntime.executing then
+		if Settings.bossAutoSellEnabled and not BossRuntime.executing then
 			monitorBossEndPath()
 		end
 	end
@@ -3600,7 +3657,7 @@ local BossWaveLbl = makeLabel(BossTopRow, "Last Wave: --", 10, THEME.FontBold, T
 BossWaveLbl.Position = UDim2.new(0.75, 0, 0, 0)
 BossWaveLbl.Size = UDim2.new(0.25, 0, 0, 14)
 
-createToggleRow(BossMainCard, "Auto Sell & Place at End Path", "bossAutoSellEnabled", 2)
+createToggleRow(BossMainCard, "Auto Move Each Passed Tower", "bossAutoSellEnabled", 2)
 
 local SlotHeaderLbl = makeLabel(BossMainCard, "Select Loadout Slots to Auto-Sell & Move (1-5):", 10, THEME.FontMed, THEME.SubText)
 SlotHeaderLbl.Size = UDim2.new(1, 0, 0, 13)
@@ -3671,21 +3728,22 @@ end)
 local BossOptCard = createSectionCard(BossPage, "TRIGGER & UPGRADE", 2)
 createToggleRow(BossOptCard, "Wait Until Last Wave (Story/Raid)", "bossWaitLastWave", 1)
 createToggleRow(BossOptCard, "Auto Upgrade End-Path Units", "bossAutoUpgrade", 2)
-createCycleRow(BossOptCard, "Re-place Amount", "bossPlaceMode", {
+createCycleRow(BossOptCard, "Manual Re-place Amount", "bossPlaceMode", {
 	{ label = "Sold Count", value = "SoldCount" },
 	{ label = "Max Allowed", value = "MaxAllowed" },
 }, 3)
+createToggleRow(BossOptCard, "Allow Percentage Fallback", "bossUsePercentFallback", 4)
 createCycleRow(BossOptCard, "Fallback Trigger %", "bossFallbackAlpha", {
 	{ label = "65%", value = 0.65 },
 	{ label = "72%", value = 0.72 },
 	{ label = "80%", value = 0.80 },
 	{ label = "90%", value = 0.90 },
-}, 4)
+}, 5)
 
-local BossNoteLbl = makeLabel(BossOptCard, "3/3 end-path grid (uses max-upg range). Recorded if REC is ON; skipped during replay.", 9, THEME.FontReg, THEME.SubText)
+local BossNoteLbl = makeLabel(BossOptCard, "Each passed tower moves once per match. % fallback is optional. REC captures moves.", 9, THEME.FontReg, THEME.SubText)
 BossNoteLbl.Size = UDim2.new(1, 0, 0, 22)
 BossNoteLbl.TextWrapped = true
-BossNoteLbl.LayoutOrder = 5
+BossNoteLbl.LayoutOrder = 6
 
 UIHooks.refreshBoss = function()
 	local totalW = getStageTotalWaves()
