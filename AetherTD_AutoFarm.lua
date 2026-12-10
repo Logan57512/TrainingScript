@@ -197,6 +197,7 @@ end
 local DEFAULT_SETTINGS = {
 	autoSave = true,
 	autoFarmEnabled = false,
+	asapPlayback = false,
 	autoMatchStage = true,
 	selectedGameplay = "",
 	autoReady = true,
@@ -1121,6 +1122,10 @@ stopPlayback = function(reason: string?)
 end
 
 local function executeReplayStep(step: any, idx: number, total: number): boolean
+	if Settings.asapPlayback and step.type == "Skill" then
+		return true
+	end
+
 	if step.type == "Place" then
 		local cfg = TowerData.ByName[step.towerName]
 		local placeCost = if cfg and cfg.Stats and cfg.Stats[0] then cfg.Stats[0].Cost else 0
@@ -1297,8 +1302,17 @@ local function startPlayback()
 
 			PlayerRuntime.currentStepIdx = idx
 
-			if not step.preWave then
-				while PlayerRuntime.running and not MatchState.gameOver and MatchState.wave < 1 do
+			if Settings.asapPlayback and step.type == "Skill" then
+				PlayerRuntime.completedSteps = idx
+				idx += 1
+				if UIHooks.refreshStatus then
+					UIHooks.refreshStatus()
+				end
+				continue
+			end
+
+			if not step.preWave and not Settings.asapPlayback then
+				while PlayerRuntime.running and not MatchState.gameOver and not Settings.asapPlayback and MatchState.wave < 1 do
 					PlayerRuntime.statusText = ("Wait Wave 1 (%d/%d)"):format(idx, #steps)
 					if UIHooks.refreshStatus then
 						UIHooks.refreshStatus()
@@ -1307,7 +1321,7 @@ local function startPlayback()
 				end
 
 				local targetT = tonumber(step.t) or 0
-				while PlayerRuntime.running and not MatchState.gameOver and getRelativeClock() < targetT do
+				while PlayerRuntime.running and not MatchState.gameOver and not Settings.asapPlayback and getRelativeClock() < targetT do
 					local rem = math.max(0, targetT - getRelativeClock())
 					PlayerRuntime.statusText = ("Step %d/%d in %.1fs"):format(idx, #steps, rem)
 					if UIHooks.refreshStatus then
@@ -1332,7 +1346,7 @@ local function startPlayback()
 					end
 					lastIdx += 1
 				end
-			elseif batchId == nil and (step.type == "Sell" or step.type == "Place" or step.type == "Upgrade") then
+			elseif not Settings.asapPlayback and batchId == nil and (step.type == "Sell" or step.type == "Place" or step.type == "Upgrade") then
 				-- Legacy sells/places keep their short grouping window. Upgrade/target
 				-- phases use timed per-tower chains until the next action/wave boundary,
 				-- so confirmation waits on one tower cannot delay another tower.
@@ -1373,9 +1387,9 @@ local function startPlayback()
 								if not PlayerRuntime.running or MatchState.gameOver then
 									return false
 								end
-								if batchId == nil and not action.step.preWave then
+								if batchId == nil and not action.step.preWave and not Settings.asapPlayback then
 									while PlayerRuntime.running and not MatchState.gameOver
-										and (PlayerRuntime.paused or getRelativeClock() < (tonumber(action.step.t) or 0)) do
+										and (PlayerRuntime.paused or (not Settings.asapPlayback and getRelativeClock() < (tonumber(action.step.t) or 0))) do
 										task.wait(0.02)
 									end
 								end
@@ -3526,6 +3540,7 @@ createCycleRow(FarmAutoCard, "Auto Game Speed", "autoSpeed", {
 		applyPreferredSpeed()
 	end
 end)
+createToggleRow(FarmAutoCard, "ASAP Playback", "asapPlayback", 8)
 
 -- ────────────────────────────────────────────────────────────────────
 -- TAB 2: RECORD
