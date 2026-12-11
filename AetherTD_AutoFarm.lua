@@ -3640,243 +3640,249 @@ end
 -- TAB 2: RECORD
 -- ────────────────────────────────────────────────────────────────────
 
-local RecPage = TabPages["Recorder"]
+do
+	local RecPage = TabPages["Recorder"]
 
-local RecCtrlCard = createSectionCard(RecPage, "RECORDER (1X CLOCK)", 1)
+	local RecCtrlCard = createSectionCard(RecPage, "RECORDER (1X CLOCK)", 1)
 
-local RecTopRow = Instance.new("Frame")
-RecTopRow.Size = UDim2.new(1, 0, 0, 16)
-RecTopRow.BackgroundTransparency = 1
-RecTopRow.LayoutOrder = 1
-RecTopRow.Parent = RecCtrlCard
+	local RecTopRow = Instance.new("Frame")
+	RecTopRow.Size = UDim2.new(1, 0, 0, 16)
+	RecTopRow.BackgroundTransparency = 1
+	RecTopRow.LayoutOrder = 1
+	RecTopRow.Parent = RecCtrlCard
 
-local RecStatusLbl = makeLabel(RecTopRow, "Idle • C1Normal", 11, THEME.FontBold, THEME.Text)
-RecStatusLbl.Size = UDim2.new(0.62, 0, 1, 0)
+	local RecStatusLbl = makeLabel(RecTopRow, "Idle • C1Normal", 11, THEME.FontBold, THEME.Text)
+	RecStatusLbl.Size = UDim2.new(0.62, 0, 1, 0)
 
-local RecTimerLbl = makeLabel(RecTopRow, "00:00.00 (1x)", 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
-RecTimerLbl.Position = UDim2.new(0.62, 0, 0, 0)
-RecTimerLbl.Size = UDim2.new(0.38, 0, 1, 0)
+	local RecTimerLbl = makeLabel(RecTopRow, "00:00.00 (1x)", 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+	RecTimerLbl.Position = UDim2.new(0.62, 0, 0, 0)
+	RecTimerLbl.Size = UDim2.new(0.38, 0, 1, 0)
 
-local RecSubLbl = makeLabel(RecCtrlCard, "0 actions • Speed switching supported", 10, THEME.FontMed, THEME.SubText)
-RecSubLbl.Size = UDim2.new(1, 0, 0, 14)
-RecSubLbl.LayoutOrder = 2
+	local RecSubLbl = makeLabel(RecCtrlCard, "0 actions • Speed switching supported", 10, THEME.FontMed, THEME.SubText)
+	RecSubLbl.Size = UDim2.new(1, 0, 0, 14)
+	RecSubLbl.LayoutOrder = 2
 
-local RecBtnRow = Instance.new("Frame")
-RecBtnRow.Size = UDim2.new(1, 0, 0, 28)
-RecBtnRow.BackgroundTransparency = 1
-RecBtnRow.LayoutOrder = 3
-RecBtnRow.Parent = RecCtrlCard
+	local RecBtnRow = Instance.new("Frame")
+	RecBtnRow.Size = UDim2.new(1, 0, 0, 28)
+	RecBtnRow.BackgroundTransparency = 1
+	RecBtnRow.LayoutOrder = 3
+	RecBtnRow.Parent = RecCtrlCard
 
-local RecToggleBtn = makeButton(RecBtnRow, "START REC", THEME.Accent, Color3.fromRGB(10, 18, 28))
-RecToggleBtn.Size = UDim2.new(0.36, -2, 1, 0)
+	local RecToggleBtn = makeButton(RecBtnRow, "START REC", THEME.Accent, Color3.fromRGB(10, 18, 28))
+	RecToggleBtn.Size = UDim2.new(0.36, -2, 1, 0)
 
-local RecExtendBtn = makeButton(RecBtnRow, "EXTEND", THEME.AccentSoft, THEME.Text)
-RecExtendBtn.Size = UDim2.new(0.34, -2, 1, 0)
-RecExtendBtn.Position = UDim2.new(0.36, 2, 0, 0)
-addStroke(RecExtendBtn, THEME.Stroke, 1)
+	local RecExtendBtn = makeButton(RecBtnRow, "EXTEND", THEME.AccentSoft, THEME.Text)
+	RecExtendBtn.Size = UDim2.new(0.34, -2, 1, 0)
+	RecExtendBtn.Position = UDim2.new(0.36, 2, 0, 0)
+	addStroke(RecExtendBtn, THEME.Stroke, 1)
 
-local RecDiscardBtn = makeButton(RecBtnRow, "DISCARD", THEME.Card, THEME.SubText)
-RecDiscardBtn.Size = UDim2.new(0.30, -2, 1, 0)
-RecDiscardBtn.Position = UDim2.new(0.70, 2, 0, 0)
-addStroke(RecDiscardBtn, THEME.Stroke, 1)
+	local RecDiscardBtn = makeButton(RecBtnRow, "DISCARD", THEME.Card, THEME.SubText)
+	RecDiscardBtn.Size = UDim2.new(0.30, -2, 1, 0)
+	RecDiscardBtn.Position = UDim2.new(0.70, 2, 0, 0)
+	addStroke(RecDiscardBtn, THEME.Stroke, 1)
 
-createToggleRow(RecCtrlCard, "Auto Record Next Match", "autoRecordNextMatch", 4)
-createToggleRow(RecCtrlCard, "Overwrite Existing Stage", "overwriteExistingLabel", 5)
+	createToggleRow(RecCtrlCard, "Auto Record Next Match", "autoRecordNextMatch", 4)
+	createToggleRow(RecCtrlCard, "Overwrite Existing Stage", "overwriteExistingLabel", 5)
 
-RecToggleBtn.MouseButton1Click:Connect(function()
-	if not Recorder.isRecording then
-		startRecording()
-	else
-		stopRecording(true)
-	end
-end)
-
-RecExtendBtn.MouseButton1Click:Connect(function()
-	extendRecordingFromPlayback()
-	syncFarmButtons()
-end)
-
-RecDiscardBtn.MouseButton1Click:Connect(function()
-	if Recorder.isRecording then
-		stopRecording(false)
-	end
-end)
-
-local RecLogCard = createSectionCard(RecPage, "RECENT ACTIONS", 2)
-local RecLogLbl = makeLabel(RecLogCard, "No actions yet.\nStart recording and place/upgrade towers.", 10, THEME.FontReg, THEME.SubText)
-RecLogLbl.Size = UDim2.new(1, 0, 0, 88)
-RecLogLbl.TextWrapped = true
-RecLogLbl.TextYAlignment = Enum.TextYAlignment.Top
-RecLogLbl.LayoutOrder = 1
-
-UIHooks.refreshRecorder = function()
-	local mapName, diff = getCurrentMapAndDifficulty()
-	local lbl = formatGameplayLabel(mapName, diff)
-	if Recorder.isRecording then
-		RecToggleBtn.Text = "STOP & SAVE"
-		RecToggleBtn.BackgroundColor3 = THEME.Danger
-		RecToggleBtn.TextColor3 = Color3.new(1, 1, 1)
-		RecExtendBtn.Active = false
-		RecExtendBtn.TextColor3 = THEME.SubText
-		RecStatusLbl.Text = ("REC • %s"):format(Recorder.targetLabel)
-		RecStatusLbl.TextColor3 = THEME.Danger
-		RecTimerLbl.Text = ("%s (1x)"):format(formatClockPrecise(getRelativeClock()))
-		RecSubLbl.Text = ("%d actions • %s (%s)"):format(#Recorder.steps, Recorder.targetMap, Recorder.targetDiff)
-	else
-		RecToggleBtn.Text = "START REC"
-		RecToggleBtn.BackgroundColor3 = THEME.Accent
-		RecToggleBtn.TextColor3 = Color3.fromRGB(10, 18, 28)
-		local canExt = canExtendFromPlayback()
-		RecExtendBtn.Active = canExt
-		RecExtendBtn.BackgroundColor3 = if canExt then THEME.Good else THEME.Card
-		RecExtendBtn.TextColor3 = if canExt then Color3.fromRGB(12, 22, 16) else THEME.SubText
-		RecStatusLbl.Text = ("Ready • %s"):format(lbl)
-		RecStatusLbl.TextColor3 = THEME.Text
-		RecTimerLbl.Text = "00:00.00 (1x)"
-		RecSubLbl.Text = ("%s • %s"):format(mapName, diff)
-	end
-
-	if #Recorder.actionLogs > 0 then
-		RecLogLbl.Text = table.concat(Recorder.actionLogs, "\n")
-	else
-		RecLogLbl.Text = "No actions yet.\nStart recording and place/upgrade towers."
-	end
-end
-
--- ────────────────────────────────────────────────────────────────────
--- TAB 3: BOSS END-PATH AUTO SELL & MOVE
--- ────────────────────────────────────────────────────────────────────
-
-local BossPage = TabPages["Boss"]
-
-local BossMainCard = createSectionCard(BossPage, "END-PATH BOSS MOVE", 1)
-
-local BossTopRow = Instance.new("Frame")
-BossTopRow.Size = UDim2.new(1, 0, 0, 30)
-BossTopRow.BackgroundTransparency = 1
-BossTopRow.LayoutOrder = 1
-BossTopRow.Parent = BossMainCard
-
-local BossStatusLbl = makeLabel(BossTopRow, "Status: Waiting", 10, THEME.FontBold, THEME.Text)
-BossStatusLbl.Size = UDim2.new(0.75, 0, 1, 0)
-BossStatusLbl.TextWrapped = true
-BossStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
-
-local BossWaveLbl = makeLabel(BossTopRow, "Last Wave: --", 10, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
-BossWaveLbl.Position = UDim2.new(0.75, 0, 0, 0)
-BossWaveLbl.Size = UDim2.new(0.25, 0, 0, 14)
-
-createToggleRow(BossMainCard, "Auto Move Each Passed Tower", "bossAutoSellEnabled", 2)
-
-local SlotHeaderLbl = makeLabel(BossMainCard, "Select Loadout Slots to Auto-Sell & Move (1-5):", 10, THEME.FontMed, THEME.SubText)
-SlotHeaderLbl.Size = UDim2.new(1, 0, 0, 13)
-SlotHeaderLbl.LayoutOrder = 3
-
-local SlotBar = Instance.new("Frame")
-SlotBar.Size = UDim2.new(1, 0, 0, 26)
-SlotBar.BackgroundTransparency = 1
-SlotBar.LayoutOrder = 4
-SlotBar.Parent = BossMainCard
-
-local slotBarLayout = Instance.new("UIListLayout")
-slotBarLayout.FillDirection = Enum.FillDirection.Horizontal
-slotBarLayout.Padding = UDim.new(0, 4)
-slotBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
-slotBarLayout.Parent = SlotBar
-
-local SlotButtons: { [number]: TextButton } = {}
-for slotIdx = 1, 5 do
-	local sBtn = makeButton(SlotBar, tostring(slotIdx), THEME.Card, THEME.SubText)
-	sBtn.Size = UDim2.new(0.2, -3.2, 1, 0)
-	sBtn.LayoutOrder = slotIdx
-	sBtn.TextSize = 10
-	addStroke(sBtn, THEME.Stroke, 1, 0.3)
-
-	sBtn.MouseButton1Click:Connect(function()
-		local k = "bossSlot" .. slotIdx
-		Settings[k] = not (Settings[k] == true)
-		persistSettings()
-		if UIHooks.refreshBoss then
-			UIHooks.refreshBoss()
+	RecToggleBtn.MouseButton1Click:Connect(function()
+		if not Recorder.isRecording then
+			startRecording()
+		else
+			stopRecording(true)
 		end
 	end)
-	SlotButtons[slotIdx] = sBtn
+
+	RecExtendBtn.MouseButton1Click:Connect(function()
+		extendRecordingFromPlayback()
+		syncFarmButtons()
+	end)
+
+	RecDiscardBtn.MouseButton1Click:Connect(function()
+		if Recorder.isRecording then
+			stopRecording(false)
+		end
+	end)
+
+	local RecLogCard = createSectionCard(RecPage, "RECENT ACTIONS", 2)
+	local RecLogLbl = makeLabel(RecLogCard, "No actions yet.\nStart recording and place/upgrade towers.", 10, THEME.FontReg, THEME.SubText)
+	RecLogLbl.Size = UDim2.new(1, 0, 0, 88)
+	RecLogLbl.TextWrapped = true
+	RecLogLbl.TextYAlignment = Enum.TextYAlignment.Top
+	RecLogLbl.LayoutOrder = 1
+
+	UIHooks.refreshRecorder = function()
+		local mapName, diff = getCurrentMapAndDifficulty()
+		local lbl = formatGameplayLabel(mapName, diff)
+		if Recorder.isRecording then
+			RecToggleBtn.Text = "STOP & SAVE"
+			RecToggleBtn.BackgroundColor3 = THEME.Danger
+			RecToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+			RecExtendBtn.Active = false
+			RecExtendBtn.TextColor3 = THEME.SubText
+			RecStatusLbl.Text = ("REC • %s"):format(Recorder.targetLabel)
+			RecStatusLbl.TextColor3 = THEME.Danger
+			RecTimerLbl.Text = ("%s (1x)"):format(formatClockPrecise(getRelativeClock()))
+			RecSubLbl.Text = ("%d actions • %s (%s)"):format(#Recorder.steps, Recorder.targetMap, Recorder.targetDiff)
+		else
+			RecToggleBtn.Text = "START REC"
+			RecToggleBtn.BackgroundColor3 = THEME.Accent
+			RecToggleBtn.TextColor3 = Color3.fromRGB(10, 18, 28)
+			local canExt = canExtendFromPlayback()
+			RecExtendBtn.Active = canExt
+			RecExtendBtn.BackgroundColor3 = if canExt then THEME.Good else THEME.Card
+			RecExtendBtn.TextColor3 = if canExt then Color3.fromRGB(12, 22, 16) else THEME.SubText
+			RecStatusLbl.Text = ("Ready • %s"):format(lbl)
+			RecStatusLbl.TextColor3 = THEME.Text
+			RecTimerLbl.Text = "00:00.00 (1x)"
+			RecSubLbl.Text = ("%s • %s"):format(mapName, diff)
+		end
+
+		if #Recorder.actionLogs > 0 then
+			RecLogLbl.Text = table.concat(Recorder.actionLogs, "\n")
+		else
+			RecLogLbl.Text = "No actions yet.\nStart recording and place/upgrade towers."
+		end
+	end
+
 end
 
-local BossSelectedLbl = makeLabel(BossMainCard, "Selected: None", 10, THEME.FontMed, THEME.Accent)
-BossSelectedLbl.Size = UDim2.new(1, 0, 0, 14)
-BossSelectedLbl.LayoutOrder = 5
+do
+	-- ────────────────────────────────────────────────────────────────────
+	-- TAB 3: BOSS END-PATH AUTO SELL & MOVE
+	-- ────────────────────────────────────────────────────────────────────
 
-local BossBtnRow = Instance.new("Frame")
-BossBtnRow.Size = UDim2.new(1, 0, 0, 26)
-BossBtnRow.BackgroundTransparency = 1
-BossBtnRow.LayoutOrder = 6
-BossBtnRow.Parent = BossMainCard
+	local BossPage = TabPages["Boss"]
 
-local BossNowBtn = makeButton(BossBtnRow, "SELL & MOVE NOW", THEME.Warn, Color3.fromRGB(20, 16, 10))
-BossNowBtn.Size = UDim2.new(0.68, -3, 1, 0)
+	local BossMainCard = createSectionCard(BossPage, "END-PATH BOSS MOVE", 1)
 
-local BossRefreshBtn = makeButton(BossBtnRow, "SYNC SLOTS", THEME.Card, THEME.Text)
-BossRefreshBtn.Size = UDim2.new(0.32, -3, 1, 0)
-BossRefreshBtn.Position = UDim2.new(0.68, 3, 0, 0)
-addStroke(BossRefreshBtn, THEME.Stroke, 1)
+	local BossTopRow = Instance.new("Frame")
+	BossTopRow.Size = UDim2.new(1, 0, 0, 30)
+	BossTopRow.BackgroundTransparency = 1
+	BossTopRow.LayoutOrder = 1
+	BossTopRow.Parent = BossMainCard
 
-BossNowBtn.MouseButton1Click:Connect(function()
-	task.spawn(function()
-		executeBossEndPathMove(nil, true)
-	end)
-end)
+	local BossStatusLbl = makeLabel(BossTopRow, "Status: Waiting", 10, THEME.FontBold, THEME.Text)
+	BossStatusLbl.Size = UDim2.new(0.75, 0, 1, 0)
+	BossStatusLbl.TextWrapped = true
+	BossStatusLbl.TextYAlignment = Enum.TextYAlignment.Top
 
-BossRefreshBtn.MouseButton1Click:Connect(function()
-	task.spawn(function()
-		refreshLoadoutCache()
-		notify("Synced loadout slots!", THEME.Accent)
-	end)
-end)
+	local BossWaveLbl = makeLabel(BossTopRow, "Last Wave: --", 10, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
+	BossWaveLbl.Position = UDim2.new(0.75, 0, 0, 0)
+	BossWaveLbl.Size = UDim2.new(0.25, 0, 0, 14)
 
-local BossOptCard = createSectionCard(BossPage, "TRIGGER & UPGRADE", 2)
-createToggleRow(BossOptCard, "Wait Until Last Wave (Story/Raid)", "bossWaitLastWave", 1)
-createToggleRow(BossOptCard, "Auto Upgrade End-Path Units", "bossAutoUpgrade", 2)
-createCycleRow(BossOptCard, "Manual Re-place Amount", "bossPlaceMode", {
-	{ label = "Sold Count", value = "SoldCount" },
-	{ label = "Max Allowed", value = "MaxAllowed" },
-}, 3)
-createToggleRow(BossOptCard, "Allow Percentage Fallback", "bossUsePercentFallback", 4)
-createCycleRow(BossOptCard, "Fallback Trigger %", "bossFallbackAlpha", {
-	{ label = "65%", value = 0.65 },
-	{ label = "72%", value = 0.72 },
-	{ label = "80%", value = 0.80 },
-	{ label = "90%", value = 0.90 },
-}, 5)
+	createToggleRow(BossMainCard, "Auto Move Each Passed Tower", "bossAutoSellEnabled", 2)
 
-local BossNoteLbl = makeLabel(BossOptCard, "Each passed tower moves once per match. % fallback is optional. REC captures moves.", 9, THEME.FontReg, THEME.SubText)
-BossNoteLbl.Size = UDim2.new(1, 0, 0, 22)
-BossNoteLbl.TextWrapped = true
-BossNoteLbl.LayoutOrder = 6
+	local SlotHeaderLbl = makeLabel(BossMainCard, "Select Loadout Slots to Auto-Sell & Move (1-5):", 10, THEME.FontMed, THEME.SubText)
+	SlotHeaderLbl.Size = UDim2.new(1, 0, 0, 13)
+	SlotHeaderLbl.LayoutOrder = 3
 
-UIHooks.refreshBoss = function()
-	local totalW = getStageTotalWaves()
-	local curWave = math.max(MatchState.wave, GameClient.CurrentWave or 0)
-	BossWaveLbl.Text = if totalW then ("W%d/%d"):format(curWave, totalW) else ("W%d (Inf)"):format(curWave)
-	BossStatusLbl.Text = ("Status: %s"):format(BossRuntime.statusText)
-	BossStatusLbl.TextColor3 = if BossRuntime.triggeredThisMatch then THEME.Good else THEME.Text
+	local SlotBar = Instance.new("Frame")
+	SlotBar.Size = UDim2.new(1, 0, 0, 26)
+	SlotBar.BackgroundTransparency = 1
+	SlotBar.LayoutOrder = 4
+	SlotBar.Parent = BossMainCard
 
-	local selNames = {}
+	local slotBarLayout = Instance.new("UIListLayout")
+	slotBarLayout.FillDirection = Enum.FillDirection.Horizontal
+	slotBarLayout.Padding = UDim.new(0, 4)
+	slotBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	slotBarLayout.Parent = SlotBar
+
+	local SlotButtons: { [number]: TextButton } = {}
 	for slotIdx = 1, 5 do
-		local isOn = Settings["bossSlot" .. slotIdx] == true
-		local info = BossRuntime.cachedLoadout[slotIdx]
-		local shortName = if info and info.name then string.sub(info.name, 1, 5) else "-"
-		local btn = SlotButtons[slotIdx]
-		btn.Text = ("%d:%s"):format(slotIdx, shortName)
-		btn.BackgroundColor3 = if isOn then THEME.Good else THEME.Card
-		btn.TextColor3 = if isOn then Color3.fromRGB(12, 22, 16) else THEME.SubText
-		if isOn then
-			table.insert(selNames, if info and info.name then ("%d:%s"):format(slotIdx, info.name) else ("Slot " .. slotIdx))
-		end
+		local sBtn = makeButton(SlotBar, tostring(slotIdx), THEME.Card, THEME.SubText)
+		sBtn.Size = UDim2.new(0.2, -3.2, 1, 0)
+		sBtn.LayoutOrder = slotIdx
+		sBtn.TextSize = 10
+		addStroke(sBtn, THEME.Stroke, 1, 0.3)
+
+		sBtn.MouseButton1Click:Connect(function()
+			local k = "bossSlot" .. slotIdx
+			Settings[k] = not (Settings[k] == true)
+			persistSettings()
+			if UIHooks.refreshBoss then
+				UIHooks.refreshBoss()
+			end
+		end)
+		SlotButtons[slotIdx] = sBtn
 	end
 
-	BossSelectedLbl.Text = if #selNames > 0 then ("Selected: " .. table.concat(selNames, ", ")) else "Selected: None (tap slots above)"
-	BossSelectedLbl.TextColor3 = if #selNames > 0 then THEME.Accent else THEME.SubText
+	local BossSelectedLbl = makeLabel(BossMainCard, "Selected: None", 10, THEME.FontMed, THEME.Accent)
+	BossSelectedLbl.Size = UDim2.new(1, 0, 0, 14)
+	BossSelectedLbl.LayoutOrder = 5
+
+	local BossBtnRow = Instance.new("Frame")
+	BossBtnRow.Size = UDim2.new(1, 0, 0, 26)
+	BossBtnRow.BackgroundTransparency = 1
+	BossBtnRow.LayoutOrder = 6
+	BossBtnRow.Parent = BossMainCard
+
+	local BossNowBtn = makeButton(BossBtnRow, "SELL & MOVE NOW", THEME.Warn, Color3.fromRGB(20, 16, 10))
+	BossNowBtn.Size = UDim2.new(0.68, -3, 1, 0)
+
+	local BossRefreshBtn = makeButton(BossBtnRow, "SYNC SLOTS", THEME.Card, THEME.Text)
+	BossRefreshBtn.Size = UDim2.new(0.32, -3, 1, 0)
+	BossRefreshBtn.Position = UDim2.new(0.68, 3, 0, 0)
+	addStroke(BossRefreshBtn, THEME.Stroke, 1)
+
+	BossNowBtn.MouseButton1Click:Connect(function()
+		task.spawn(function()
+			executeBossEndPathMove(nil, true)
+		end)
+	end)
+
+	BossRefreshBtn.MouseButton1Click:Connect(function()
+		task.spawn(function()
+			refreshLoadoutCache()
+			notify("Synced loadout slots!", THEME.Accent)
+		end)
+	end)
+
+	local BossOptCard = createSectionCard(BossPage, "TRIGGER & UPGRADE", 2)
+	createToggleRow(BossOptCard, "Wait Until Last Wave (Story/Raid)", "bossWaitLastWave", 1)
+	createToggleRow(BossOptCard, "Auto Upgrade End-Path Units", "bossAutoUpgrade", 2)
+	createCycleRow(BossOptCard, "Manual Re-place Amount", "bossPlaceMode", {
+		{ label = "Sold Count", value = "SoldCount" },
+		{ label = "Max Allowed", value = "MaxAllowed" },
+	}, 3)
+	createToggleRow(BossOptCard, "Allow Percentage Fallback", "bossUsePercentFallback", 4)
+	createCycleRow(BossOptCard, "Fallback Trigger %", "bossFallbackAlpha", {
+		{ label = "65%", value = 0.65 },
+		{ label = "72%", value = 0.72 },
+		{ label = "80%", value = 0.80 },
+		{ label = "90%", value = 0.90 },
+	}, 5)
+
+	local BossNoteLbl = makeLabel(BossOptCard, "Each passed tower moves once per match. % fallback is optional. REC captures moves.", 9, THEME.FontReg, THEME.SubText)
+	BossNoteLbl.Size = UDim2.new(1, 0, 0, 22)
+	BossNoteLbl.TextWrapped = true
+	BossNoteLbl.LayoutOrder = 6
+
+	UIHooks.refreshBoss = function()
+		local totalW = getStageTotalWaves()
+		local curWave = math.max(MatchState.wave, GameClient.CurrentWave or 0)
+		BossWaveLbl.Text = if totalW then ("W%d/%d"):format(curWave, totalW) else ("W%d (Inf)"):format(curWave)
+		BossStatusLbl.Text = ("Status: %s"):format(BossRuntime.statusText)
+		BossStatusLbl.TextColor3 = if BossRuntime.triggeredThisMatch then THEME.Good else THEME.Text
+
+		local selNames = {}
+		for slotIdx = 1, 5 do
+			local isOn = Settings["bossSlot" .. slotIdx] == true
+			local info = BossRuntime.cachedLoadout[slotIdx]
+			local shortName = if info and info.name then string.sub(info.name, 1, 5) else "-"
+			local btn = SlotButtons[slotIdx]
+			btn.Text = ("%d:%s"):format(slotIdx, shortName)
+			btn.BackgroundColor3 = if isOn then THEME.Good else THEME.Card
+			btn.TextColor3 = if isOn then Color3.fromRGB(12, 22, 16) else THEME.SubText
+			if isOn then
+				table.insert(selNames, if info and info.name then ("%d:%s"):format(slotIdx, info.name) else ("Slot " .. slotIdx))
+			end
+		end
+
+		BossSelectedLbl.Text = if #selNames > 0 then ("Selected: " .. table.concat(selNames, ", ")) else "Selected: None (tap slots above)"
+		BossSelectedLbl.TextColor3 = if #selNames > 0 then THEME.Accent else THEME.SubText
+	end
+
 end
 
 -- ────────────────────────────────────────────────────────────────────
