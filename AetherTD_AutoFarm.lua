@@ -10,6 +10,7 @@
     - Short stage labeling: C1Normal, C1Hard, C1Expert, C1Extreme, RaidNormal, RaidHard, Endless
     - Displays each gameplay's 1x base completion time cleanly alongside its name
     - Reliable Auto Replay (handles GameEnding, GameOver, ResultUI screen detection, and retries)
+    - Auto Cast chains Saint and Fallen damage boosts across visible team towers
     - Configurable restart-wave vote for all modes (0 disables)
     - FPS Cap setting (0 = disabled/uncapped, 10-30 recommended for overnight AFK)
     - Anti-AFK (LocalPlayer.Idled + periodic safe keep-alive)
@@ -1019,15 +1020,129 @@ local function recordSkillUse(towerId: number, skillName: string)
 	pushRecorderLog(("[%s] Skill #%d %s"):format(formatClockPrecise(relT), seqId, skillName))
 end
 
+-- Heavenly Grace and Fallen Radiance raise the same non-stacking damage aura.
+-- Use the source's current stats and per-source target buffs, never the total
+-- buff on a target (a permanent Fallen aura can beat a weaker Saint's skill).
+local SmartCast = {
+	names = { ["Heavenly Grace"] = true, ["Fallen Radiance"] = true },
+}
+
+function SmartCast.reset()
+	SmartCast.pending = nil
+	SmartCast.waiting = nil
+	SmartCast.observed = setmetatable({}, {__mode = "k"})
+end
+SmartCast.reset()
+
+function SmartCast.poll()
+	local now = getClockNow()
+	local towers = TowerClient.ActiveTowers
+	local boosted = {}
+	for _, target in pairs(towers) do
+		for sourceId, buffs in pairs(target.ActiveBuffs or {}) do
+			local id = tonumber(sourceId) or sourceId
+			boosted[id] = math.max(boosted[id] or 0, tonumber(buffs.DamageBuff) or 0)
+		end
+	end
+
+	local active, requesting = false, false
+	local best, peers = nil, {}
+	for id, tower in pairs(towers) do
+		local cfg = TowerData.ByName[tower.Name]
+		local base = cfg and cfg.Stats and cfg.Stats[tower.Level]
+		local stats = tower.Stats or {}
+		local skills = stats.Skills or (base and base.Skills)
+		for name, skill in pairs(skills or {}) do
+			if not SmartCast.names[name] then continue end
+			local amount = skill.Amount
+			local value = math.max(stats.DamageBuff or 0, boosted[id] or 0)
+			local passive = base and base.DamageBuff
+			local seen = SmartCast.observed[tower]
+			if value >= amount or (passive and value > passive) then
+				active = true
+				if not seen or not seen.active then
+					SmartCast.observed[tower] = {active=true, ready=now + skill.Cooldown}
+				end
+				if SmartCast.pending and SmartCast.pending.tower == tower then
+					SmartCast.pending = nil
+				end
+			elseif seen then
+				seen.active = false
+			end
+			if tower.Owner == LocalPlayer then
+				local state = TowerSkills.GetSkill(id, name)
+				if state and state.IsRequesting then requesting = true end
+				if TowerSkills.CanUseSkill(id, name) and (not best or amount > best.amount
+					or (amount == best.amount and id < best.id)) then
+					best = {id=id, tower=tower, amount=amount, name=name, duration=skill.Duration}
+				end
+			elseif tower.Owner and (not seen or now >= seen.ready) then
+				table.insert(peers, {owner=tower.Owner, id=id, amount=amount})
+			end
+		end
+	end
+
+	local pending = SmartCast.pending
+	if pending and (towers[pending.id] ~= pending.tower or now >= pending.untilTime) then
+		SmartCast.pending = nil
+	end
+	if active or requesting or SmartCast.pending or not best then
+		SmartCast.waiting = nil
+		return
+	end
+
+	-- Other clients' readiness is private. Give stronger (then lower-ID)
+	-- casters a brief head start, but never wait indefinitely on a teammate.
+	local ahead, count = {}, 0
+	for _, p in ipairs(peers) do
+		if not ahead[p.owner] and (p.amount > best.amount or (p.amount == best.amount and p.id < best.id)) then
+			ahead[p.owner] = true
+			count += 1
+		end
+	end
+	if count > 0 then
+		if not SmartCast.waiting or SmartCast.waiting.tower ~= best.tower then
+			SmartCast.waiting = {tower=best.tower, since=os.clock()}
+		end
+		if os.clock() - SmartCast.waiting.since < 0.5 * count then return end
+	end
+	SmartCast.waiting = nil
+	-- Bridge the time between a successful request and the replicated buff.
+	-- Once seen, the live aura controls expiry, including across speed changes.
+	best.untilTime = now + best.duration
+	SmartCast.pending = best
+	local ok, success = pcall(TowerSkills.UseSkill, best.id, best.name)
+	if SmartCast.pending == best and (not ok or not success) then
+		SmartCast.pending = nil
+	end
+end
+
+function SmartCast.run()
+	local checked = false
+	for _, group in ipairs(TowerSkills.GetGroups()) do
+		if not alive or MatchState.gameOver or not Settings.autoFarmEnabled or not Settings.autoSkills then break end
+		if SmartCast.names[group.Name] then
+			if not checked then
+				checked = true
+				pcall(SmartCast.poll)
+			end
+		else
+			pcall(TowerSkills.UseGroup, group.Name)
+		end
+	end
+end
+
 local originalUseSkill = TowerSkills and TowerSkills.UseSkill
+local recordedUseSkill
 if TowerSkills and type(originalUseSkill) == "function" and not table.isfrozen(TowerSkills) then
-	TowerSkills.UseSkill = function(towerId: number, skillName: string)
+	recordedUseSkill = function(towerId: number, skillName: string)
 		local ok = originalUseSkill(towerId, skillName)
 		if ok then
 			recordSkillUse(towerId, skillName)
 		end
 		return ok
 	end
+	TowerSkills.UseSkill = recordedUseSkill
 end
 
 -- ════════════════════════════════════════════════════════════════════
@@ -1134,7 +1249,9 @@ stopPlayback = function(reason: string?)
 end
 
 local function executeReplayStep(step: any, idx: number, total: number): boolean
-	if Settings.asapPlayback and step.type == "Skill" then
+	-- With Auto Cast enabled the scheduler owns buff timing, including in timed replays.
+	if step.type == "Skill" and (Settings.asapPlayback
+		or (Settings.autoFarmEnabled and Settings.autoSkills and SmartCast.names[step.skillName])) then
 		return true
 	end
 
@@ -2838,6 +2955,7 @@ table.insert(Connections, ClientSignals.GameOver:Connect(function(isWin, _coins,
 end))
 
 table.insert(Connections, ClientSignals.Restarted:Connect(function()
+	SmartCast.reset()
 	Recorder.actionBatch = nil
 	MatchState.wave = 0
 	MatchState.inMatch = false
@@ -2943,11 +3061,7 @@ task.spawn(function()
 		-- Auto Skills
 		pcall(function()
 			if Settings.autoFarmEnabled and Settings.autoSkills and MatchState.wave >= 1 and not MatchState.gameOver then
-				for _, group in ipairs(TowerSkills.GetGroups()) do
-					pcall(function()
-						TowerSkills.UseGroup(group.Name)
-					end)
-				end
+				SmartCast.run()
 			end
 		end)
 
@@ -3220,8 +3334,19 @@ MinBtn.MouseButton1Click:Connect(function()
 	persistSettings()
 end)
 
+-- Calibration can read the live selection before this UI unloads, even
+-- during the autosave debounce or with file autosave disabled.
+local function currentSelection()
+	return Settings.selectedGameplay, Gameplays[Settings.selectedGameplay], Settings.autoMatchStage
+end
+_G.__AetherTD_Selection = currentSelection
+
 local function cleanupAll()
 	alive = false
+	if _G.__AetherTD_Selection == currentSelection then _G.__AetherTD_Selection = nil end
+	if recordedUseSkill and TowerSkills.UseSkill == recordedUseSkill then
+		TowerSkills.UseSkill = originalUseSkill
+	end
 	Settings.autoFarmEnabled = false
 	MatchState.replayGeneration += 1
 	stopPlayback("Unloaded")
