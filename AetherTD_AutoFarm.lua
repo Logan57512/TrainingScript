@@ -11,7 +11,7 @@
     - Displays each gameplay's 1x base completion time cleanly alongside its name
     - Reliable Auto Replay (handles GameEnding, GameOver, ResultUI screen detection, and retries)
     - Auto Cast chains Saint and Fallen damage boosts across visible team towers
-    - Configurable restart-wave vote for all modes (0 disables)
+    - Restart Now vote and synced Farm / Settings restart wave (0 disables)
     - FPS Cap setting (0 = disabled/uncapped, 10-30 recommended for overnight AFK)
     - Anti-AFK (LocalPlayer.Idled + periodic safe keep-alive)
     - Autosave settings & gameplays (file persistence if available + LocalPlayer attributes + JSON Export/Import)
@@ -572,6 +572,7 @@ local MatchState = {
 	replayRequestedAt = 0,
 	replayGeneration = 0,
 	waveRestartTarget = nil :: number?,
+	lastRestartVote = -math.huge,
 	waveRestartFailed = false,
 }
 
@@ -1580,6 +1581,32 @@ end
 -- 7. AUTOMATION HELPERS (Speed, Ready, Skip, Replay, Skills, Anti-AFK)
 -- ════════════════════════════════════════════════════════════════════
 
+-- The game exposes a match restart vote. Only Restarted confirms a restart.
+local function sendRestartVote(manual: boolean): boolean
+	if not alive then return false end
+	if not MatchState.inMatch or MatchState.wave < 1 or MatchState.gameOver then
+		if manual then notify("Restart Now requires an active wave.", THEME.Warn) end
+		return false
+	end
+	local now = os.clock()
+	if now - MatchState.lastRestartVote < 2 then
+		if manual then notify("Restart vote already sent.", THEME.Accent) end
+		return true
+	end
+	local ok, err = pcall(function()
+		Net.GameEvent.VoteRestart.Fire()
+	end)
+	if ok then
+		MatchState.lastRestartVote = now
+		MatchState.waveRestartFailed = false
+		notify(("W%d • Match restart vote sent"):format(MatchState.wave), THEME.Accent)
+	else
+		notify("Restart vote failed. Gameplay continues.", THEME.Warn)
+		warn("[AetherTD Restart] " .. tostring(err))
+	end
+	return ok
+end
+
 local function tryWaveRestart()
 	local target = parseRestartWave(Settings.restartWave) or 0
 	if not Settings.autoFarmEnabled or MatchState.waveRestartTarget ~= target then
@@ -1593,16 +1620,7 @@ local function tryWaveRestart()
 	end
 	-- One vote per target per match. Playback continues until Restarted arrives.
 	MatchState.waveRestartTarget = target
-	local ok, err = pcall(function()
-		Net.GameEvent.VoteRestart.Fire()
-	end)
-	MatchState.waveRestartFailed = not ok
-	if ok then
-		notify(("W%d reached - Restart vote sent"):format(MatchState.wave), THEME.Accent)
-	else
-		notify("Restart vote failed. Gameplay continues.", THEME.Warn)
-		warn("[AetherTD Restart] " .. tostring(err))
-	end
+	MatchState.waveRestartFailed = not sendRestartVote(false)
 end
 
 local function applyPreferredSpeed()
@@ -2901,12 +2919,13 @@ table.insert(Connections, ClientSignals.WaveStarted:Connect(function(wave)
 		local mapName = getCurrentMapAndDifficulty()
 		local mInfo = MapData[mapName]
 		if mInfo and mInfo.Mode == "Endless" then
-			notify(("Endless W%d reached - Restarting"):format(wave), Color3.fromRGB(115, 200, 255))
-			stopPlayback("Endless target")
+			local generation = MatchState.replayGeneration
 			task.delay(1.0, function()
-				pcall(function()
-					Net.GameEvent.VoteRestart.Fire()
-				end)
+				if MatchState.replayGeneration == generation and Settings.autoFarmEnabled
+					and Settings.endlessRestartWave > 0 and MatchState.wave >= Settings.endlessRestartWave
+					and (parseRestartWave(Settings.restartWave) or 0) == 0 then
+					sendRestartVote(false)
+				end
 			end)
 		end
 	end
@@ -2956,6 +2975,7 @@ end))
 
 table.insert(Connections, ClientSignals.Restarted:Connect(function()
 	SmartCast.reset()
+	MatchState.lastRestartVote = -math.huge
 	Recorder.actionBatch = nil
 	MatchState.wave = 0
 	MatchState.inMatch = false
@@ -3716,13 +3736,21 @@ createCycleRow(FarmAutoCard, "Auto Game Speed", "autoSpeed", {
 end)
 createToggleRow(FarmAutoCard, "ASAP Playback", "asapPlayback", 8)
 
-do
+local restartInputs = {}
+local function syncRestartWave()
+	local value = tostring(parseRestartWave(Settings.restartWave) or 0)
+	for _, input in ipairs(restartInputs) do
+		input.Text = value
+	end
+end
+
+local function createRestartWaveRow(parent: Instance, order: number)
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, 0, 0, 25)
 	row.BackgroundColor3 = THEME.CardAlt
 	row.BorderSizePixel = 0
-	row.LayoutOrder = 9
-	row.Parent = FarmAutoCard
+	row.LayoutOrder = order
+	row.Parent = parent
 	addCorner(row, 6)
 	addPadding(row, 0, 6, 0, 8)
 
@@ -3738,7 +3766,8 @@ do
 	input.TextSize = 11
 	input.TextColor3 = THEME.Accent
 	input.ClearTextOnFocus = false
-	input.Text = tostring(parseRestartWave(Settings.restartWave) or 0)
+	table.insert(restartInputs, input)
+	syncRestartWave()
 	input.Parent = row
 	addCorner(input, 6)
 	addStroke(input, THEME.Stroke, 1)
@@ -3755,11 +3784,12 @@ do
 			MatchState.waveRestartFailed = false
 		end
 		Settings.restartWave = wave
-		input.Text = tostring(wave)
+		syncRestartWave()
 		persistSettings()
 		tryWaveRestart()
 	end)
 end
+createRestartWaveRow(FarmAutoCard, 9)
 
 -- ────────────────────────────────────────────────────────────────────
 -- TAB 2: RECORD
@@ -4186,6 +4216,18 @@ end
 
 local SettingsPage = TabPages["Settings"]
 
+do
+	local card = createSectionCard(SettingsPage, "MATCH RESTART", 0)
+	createRestartWaveRow(card, 1)
+	local restart = makeButton(card, "Restart Now • Vote to start from Wave 1", THEME.AccentSoft, THEME.Text)
+	restart.Size = UDim2.new(1, 0, 0, 28)
+	restart.LayoutOrder = 2
+	restart.TextSize = 11
+	restart.Activated:Connect(function()
+		sendRestartVote(true)
+	end)
+end
+
 local GenSetCard = createSectionCard(SettingsPage, "PERFORMANCE & AFK", 1)
 
 -- Custom FPS Cap row: -5 | [Input] | +5 | Off
@@ -4388,6 +4430,7 @@ ImportBtn.MouseButton1Click:Connect(function()
 		end
 	end
 	applyFpsCap(Settings.fpsCap)
+	syncRestartWave()
 	persistSettings(true)
 	persistGameplays(true)
 	syncFarmButtons()
