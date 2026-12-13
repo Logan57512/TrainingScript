@@ -36,7 +36,8 @@ local STREAM_SCAN = {
 }
 local MAXIMIZE_GRAPHICS_QUALITY = true
 local GRAPHICS_QUALITY_WAIT_SECONDS = 8 -- Best-effort streaming time; this cannot ensure full-map coverage.
--- Local uses the bundled Dex backend. Executor uses the runtime global and may use an API.
+-- Options 1/2 use the bundled local backend. Option 3 tries native, then local.
+-- The native runtime decompiler may use an API.
 local DECOMPILE_SCRIPTS = true
 local DECOMPILER_BACKEND = "Local" -- Local or Executor; no automatic API fallback.
 local EXCLUDE_ROBLOX_CONTENT = true
@@ -70,7 +71,7 @@ local function loadSharedSaveInstance()
     assert(type(export) == "function", "SaveInstance loader did not return a function.")
     assert(type(capabilities) == "table" and capabilities.ExplicitDecompilerBackend and capabilities.LocalDecompiler
         and capabilities.TemporaryGraphicsQuality and capabilities.StreamCapture
-        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport and capabilities.NativeOption1 and capabilities.SingleSnapshot,
+        and capabilities.AdaptiveStreamScan and capabilities.RegionVisits and capabilities.EfficientStreamScan and capabilities.PartialCapture and capabilities.QualityProfiles and capabilities.DiskSnapshots and capabilities.GeometryScan and capabilities.BudgetedSnapshots and capabilities.StartupCleanup and capabilities.AdaptiveCoverage and capabilities.CancelExport and capabilities.NativeOption1 and capabilities.SingleSnapshot and capabilities.NativeDecompilerFallback,
         "Update SaveInstanceLoader.luau on GitHub before using this version of ExportWorld.")
     return export
 end
@@ -140,6 +141,7 @@ if selectedQuality then
         MAXIMIZE_GRAPHICS_QUALITY=false
     elseif selectedQuality=='Standard' then
         REQUEST_REGIONS=false;MAXIMIZE_GRAPHICS_QUALITY=false
+        DECOMPILER_BACKEND="NativeFallback"
     else
         -- Native baseline: bcdec51, published 2026-12-04 at 9:07 PM Central.
         -- The STREAM_SCAN defaults above are that baseline's settings.
