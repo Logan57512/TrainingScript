@@ -211,6 +211,49 @@ local function getLocalDecompiler(control)
 end
 
 
+-- Prefer the runtime decompiler, with a bounded attempt before loading the local backend.
+local function nativeWithLocalFallback(control, timeout)
+    local native = decompile
+    local fallback
+    local tasks = control.Token and control.Tasks or task
+    local nativeBudget = math.min(5, timeout / 2)
+    local function usable(source)
+        if type(source) ~= "string" or not source:find("%S") then return false end
+        local firstLine = (source:match("^%s*([^\r\n]*)") or ""):lower()
+        if firstLine:find("^error[:%s]") then return false end
+        if firstLine:find("^%-%-") then
+            for _, marker in ipairs({ "offline decompiler:", "failed", "failure", "timed out", "timeout", "not supported", "unavailable" }) do
+                if firstLine:find(marker, 1, true) then return false end
+            end
+        end
+        return true
+    end
+    return function(script)
+        control:Check()
+        if type(native) == "function" then
+            local finished, ok, source, info
+            local worker = tasks.spawn(function()
+                ok, source, info = pcall(native, script)
+                finished = true
+            end)
+            local deadline = os.clock() + nativeBudget
+            while not finished and os.clock() < deadline do
+                tasks.wait(math.min(.05, math.max(0, deadline - os.clock())))
+                control:Check()
+            end
+            if not finished then pcall(tasks.cancel, worker) end
+            control:Check()
+            if finished and ok and usable(source) then return source, info end
+        end
+        if not fallback then
+            log("Native decompilation unavailable or unsuccessful; using the local fallback.")
+            fallback = getLocalDecompiler(control.Token and control or nil)
+        end
+        control:Check()
+        return fallback(script)
+    end
+end
+
 local exporters = setmetatable({}, { __mode = "k" })
 local defaultExporter
 local busy = false
@@ -1606,10 +1649,16 @@ local function exportWithPolicy(input, registerRestore,control)
     options.DecompileFunction = nil
     local backendName = options.DecompilerBackend or "Executor"
     options.DecompilerBackend = nil
-    assert(backendName == "Local" or backendName == "Executor", "DecompilerBackend must be Local or Executor.")
+    assert(backendName == "Local" or backendName == "Executor" or backendName == "NativeFallback",
+        "DecompilerBackend must be Local, Executor or NativeFallback.")
     if options.Decompile then
         if decompiler then
             backendName = "Dex selected backend"
+        elseif backendName == "NativeFallback" then
+            local timeout = options.DecompileTimeout or 10
+            assert(type(timeout) == "number" and timeout > 0 and timeout < math.huge,
+                "NativeFallback requires a finite positive DecompileTimeout.")
+            decompiler = nativeWithLocalFallback(control, timeout)
         elseif backendName == "Local" then
             decompiler = getLocalDecompiler(control.Token and control or nil)
         else
@@ -1892,4 +1941,4 @@ return function(options)
     if control:IsCancelled() then return nil,{Cancelled=true,CleanupFailures=failures} end
     if not ok then error(result,0) end
     return result
-end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true, NativeOption1 = true, SingleSnapshot = true }
+end, { ExplicitDecompilerBackend = true, LocalDecompiler = true, TemporaryGraphicsQuality = true, StreamCapture = true, AdaptiveStreamScan = true, RegionVisits = true, EfficientStreamScan = true, PartialCapture = true, QualityProfiles = true, DiskSnapshots = true, GeometryScan = true, BudgetedSnapshots = true, StartupCleanup = true, AdaptiveCoverage = true, CancelExport = true, NativeOption1 = true, SingleSnapshot = true, NativeDecompilerFallback = true }
