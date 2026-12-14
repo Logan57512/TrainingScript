@@ -3,6 +3,7 @@
     Designed for AetherTowerDefense.rbxlx (Roblox Studio / Client)
 
     Features:
+    - ATD_Gameplays library: username-based role filtering, automatic Saved imports and purple library names
     - Detects the lobby automatically: stage planning, loadout preflight, saved gameplay selection and arming
     - Shares configuration across lobby/matches with a one-shot teleport snapshot and optional auto-loader
     - Compact mobile-friendly multi-tab native Roblox UI (Farm, Record, Saved, Config)
@@ -253,6 +254,29 @@ for k, v in pairs(DEFAULT_SETTINGS) do
 end
 
 local Gameplays: { [string]: any } = {}
+local GameplayLibrary = {
+	source = "ATD_Gameplays",
+	prefix = string.upper(string.sub(LocalPlayer.Name, 1, 1)),
+	roles = { I = 1, V = 2, S = 3 },
+	loading = false,
+	status = "Library ready to load",
+}
+
+function GameplayLibrary.isOwned(record: any): boolean
+	local origin = type(record) == "table" and record._atdLibrary
+	if type(origin) ~= "table" or origin.source ~= GameplayLibrary.source then return true end
+	return origin.usernamePrefix == GameplayLibrary.prefix
+		and origin.playerSlot == GameplayLibrary.roles[GameplayLibrary.prefix]
+end
+
+function GameplayLibrary.removeForeign()
+	for label, record in pairs(Gameplays) do
+		if not GameplayLibrary.isOwned(record) then Gameplays[label] = nil end
+	end
+	if Settings.selectedGameplay ~= "" and not Gameplays[Settings.selectedGameplay] then
+		Settings.selectedGameplay = ""
+	end
+end
 
 
 local function loadAllSaved()
@@ -289,6 +313,7 @@ local function loadAllSaved()
 			end
 		end
 	end)
+	GameplayLibrary.removeForeign()
 end
 
 loadAllSaved()
@@ -665,6 +690,7 @@ local THEME = {
 	Danger = Color3.fromRGB(238, 86, 98),
 	Text = Color3.fromRGB(240, 244, 255),
 	SubText = Color3.fromRGB(154, 166, 194),
+	Loaded = Color3.fromRGB(190, 125, 255),
 	FontBold = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Bold),
 	FontMed = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Medium),
 	FontReg = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.Regular),
@@ -3372,6 +3398,7 @@ _G.__AetherTD_Selection = currentSelection
 
 local function cleanupAll(preserveSettings: boolean?)
 	alive = false
+	if _G.__AetherTD_ImportGameplays == GameplayLibrary.import then _G.__AetherTD_ImportGameplays = nil end
 	-- Preserve the armed state when reloading the script; stop only this runtime.
 	if preserveSettings ~= true then Settings.autoFarmEnabled = false end
 	persistSettings(true)
@@ -4278,6 +4305,19 @@ local LibCountLbl = makeLabel(LibHeaderCard, "0 Saved • Base times at 1x speed
 LibCountLbl.Size = UDim2.new(1, 0, 0, 14)
 LibCountLbl.LayoutOrder = 1
 
+local LibLoadBtn = makeButton(LibHeaderCard, "LOAD / REFRESH MY GAMEPLAYS", THEME.AccentSoft, THEME.Text)
+LibLoadBtn.Name = "LoadATDGameplays"
+LibLoadBtn.Size = UDim2.new(1, 0, 0, 25)
+LibLoadBtn.LayoutOrder = 2
+LibLoadBtn.Activated:Connect(function()
+	if GameplayLibrary.load then GameplayLibrary.load() end
+end)
+local LibStatusLbl = makeLabel(LibHeaderCard, "", 10, THEME.FontReg, THEME.SubText)
+LibStatusLbl.Name = "ATDGameplaysStatus"
+LibStatusLbl.Size = UDim2.new(1, 0, 0, 28)
+LibStatusLbl.TextWrapped = true
+LibStatusLbl.LayoutOrder = 3
+
 local LibListHolder = Instance.new("Frame")
 LibListHolder.Size = UDim2.new(1, 0, 0, 0)
 LibListHolder.AutomaticSize = Enum.AutomaticSize.Y
@@ -4293,6 +4333,8 @@ LibListLayout.Parent = LibListHolder
 local pendingDeleteLabel: string? = nil
 
 UIHooks.refreshGameplays = function()
+	LibStatusLbl.Text = GameplayLibrary.status
+	LibLoadBtn.Text = if GameplayLibrary.loading then "LOADING MY GAMEPLAYS…" else "LOAD / REFRESH MY GAMEPLAYS"
 	for _, child in ipairs(LibListHolder:GetChildren()) do
 		if child:IsA("GuiObject") then
 			child:Destroy()
@@ -4339,7 +4381,11 @@ UIHooks.refreshGameplays = function()
 		topRow.Parent = card
 
 		local nameText = if isCurrentStage then ("%s [MATCH]"):format(key) else key
-		local titleLbl = makeLabel(topRow, nameText, 12, THEME.FontBold, if isCurrentStage then THEME.Good else THEME.Text)
+		local loaded = type(rec._atdLibrary) == "table" and rec._atdLibrary.source == GameplayLibrary.source
+		local titleLbl = makeLabel(topRow, nameText, 12, THEME.FontBold, if loaded then THEME.Loaded else (if isCurrentStage then THEME.Good else THEME.Text))
+		titleLbl.Name = "GameplayTitle"
+		titleLbl:SetAttribute("GameplayLabel", key)
+		titleLbl:SetAttribute("LoadedFromATD", loaded)
 		titleLbl.Size = UDim2.new(0.62, 0, 1, 0)
 
 		local timeLbl = makeLabel(topRow, ("%s (1x)"):format(formatTime(rec.baseTime)), 11, THEME.FontBold, THEME.Accent, Enum.TextXAlignment.Right)
@@ -4639,7 +4685,7 @@ ImportBtn.MouseButton1Click:Connect(function()
 	end
 	if type(decoded.gameplays) == "table" then
 		for k, v in pairs(decoded.gameplays) do
-			if type(v) == "table" and type(v.steps) == "table" then
+			if type(v) == "table" and type(v.steps) == "table" and GameplayLibrary.isOwned(v) then
 				Gameplays[k] = v
 			end
 		end
@@ -4725,6 +4771,97 @@ UIHooks.refreshStatus()
 if UIHooks.refreshRecorder then UIHooks.refreshRecorder() end
 UIHooks.refreshBoss()
 UIHooks.refreshGameplays()
+
+-- Library entries are data only. Keep current settings, selection, and playback intact.
+function GameplayLibrary.import(payload: any): (boolean, any)
+	if not alive then return false, "AutoFarm has unloaded" end
+	local role = GameplayLibrary.roles[GameplayLibrary.prefix]
+	if type(payload) ~= "table" or payload.schemaVersion ~= 1 or payload.source ~= GameplayLibrary.source
+		or not role or payload.playerSlot ~= role or payload.usernamePrefix ~= GameplayLibrary.prefix
+		or type(payload.gameplays) ~= "table" then
+		return false, "Gameplay library does not belong to this username"
+	end
+	local staged = {}
+	for id, record in pairs(payload.gameplays) do
+		local origin = type(record) == "table" and record._atdLibrary
+		if type(id) ~= "string" or type(record) ~= "table" or type(record.steps) ~= "table" or #record.steps == 0
+			or type(record.map) ~= "string" or type(record.difficulty) ~= "string"
+			or type(origin) ~= "table" or origin.source ~= GameplayLibrary.source or origin.id ~= id
+			or origin.playerSlot ~= role or origin.usernamePrefix ~= GameplayLibrary.prefix then
+			return false, "Invalid or foreign gameplay rejected"
+		end
+		staged[id] = HttpService:JSONDecode(HttpService:JSONEncode(record))
+	end
+	local count = 0
+	GameplayLibrary.removeForeign()
+	for id, record in pairs(staged) do
+		local label = id
+		for existingLabel, existing in pairs(Gameplays) do
+			local origin = type(existing) == "table" and existing._atdLibrary
+			if type(origin) == "table" and origin.source == GameplayLibrary.source and origin.id == id then
+				label = existingLabel
+				break
+			end
+		end
+		-- A local recording with the same label is retained beside the library copy.
+		local suffix = 1
+		while Gameplays[label] and not (type(Gameplays[label]._atdLibrary) == "table"
+			and Gameplays[label]._atdLibrary.source == GameplayLibrary.source and Gameplays[label]._atdLibrary.id == id) do
+			label = id .. (if suffix == 1 then " [Library]" else (" [Library %d]"):format(suffix))
+			suffix += 1
+		end
+		record.label = label
+		Gameplays[label] = record
+		count += 1
+	end
+	persistGameplays(true)
+	GameplayLibrary.status = if count > 0 then ("P%d: %d library gameplay(s) loaded • Purple names"):format(role, count)
+		else ("P%d: no gameplay published yet"):format(role)
+	UIHooks.refreshGameplays()
+	UIHooks.refreshStatus()
+	return true, count
+end
+_G.__AetherTD_ImportGameplays = GameplayLibrary.import
+
+function GameplayLibrary.load()
+	if GameplayLibrary.loading or not alive then return end
+	if not GameplayLibrary.roles[GameplayLibrary.prefix] then
+		GameplayLibrary.status = "No library role for this username. I=P1, V=P2, S=P3."
+		UIHooks.refreshGameplays()
+		return
+	end
+	GameplayLibrary.loading = true
+	GameplayLibrary.status = "Loading only this username's gameplays…"
+	UIHooks.refreshGameplays()
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local compile = _env.loadstring or loadstring
+			assert(type(compile) == "function", "This client does not provide loadstring")
+			local raw = game:HttpGet("https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/ATD_Gameplays.lua")
+			if not alive then return end
+			local run, compileError = compile(raw, "ATD_Gameplays.lua")
+			assert(run, compileError)
+			local catalog = run("module")
+			assert(type(catalog) == "table" and type(catalog.BuildForUsername) == "function", "Invalid gameplay catalog")
+			local imported, message = GameplayLibrary.import(catalog.BuildForUsername(LocalPlayer.Name))
+			assert(imported, message)
+		end)
+		GameplayLibrary.loading = false
+		if not alive then return end
+		if not ok then
+			GameplayLibrary.status = "Library unavailable. Existing Saved gameplays are retained; refresh to retry."
+			warn("[ATD_Gameplays] " .. tostring(err))
+		end
+		UIHooks.refreshGameplays()
+	end)
+end
+
+if type(_G.__AetherTD_PendingGameplays) == "table" then
+	local pending = _G.__AetherTD_PendingGameplays
+	_G.__AetherTD_PendingGameplays = nil
+	GameplayLibrary.import(pending)
+end
+GameplayLibrary.load()
 
 if not IsLobby and Settings.autoRecordNextMatch and not Settings.autoFarmEnabled
 	and not MatchState.inMatch and not MatchState.gameOver then
