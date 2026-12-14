@@ -2,13 +2,13 @@
 
 AutoFarm automatically loads `ATD_Gameplays.lua` into **Saved**. Use **Load / Refresh My Gameplays** in Saved to fetch later catalog updates. Library gameplay names are purple, including when selected or matching the current stage.
 
-Only these two supplied gameplays are included:
+These five supplied gameplays are included:
 
 | Username starts with | Role | Published gameplay |
 | --- | --- | --- |
-| I | P1 | C1E3Idle_P1 |
-| V | P2 | C1E3Idle_P2 |
-| S | P3 | None yet |
+| I | P1 | C1E3Idle_P1, NorthSpeed3_P1 |
+| V | P2 | C1E3Idle_P2, NorthSpeed3_P2 |
+| S | P3 | NorthSpeed3_P3 |
 
 Matching uses `LocalPlayer.Name`, case-insensitively. Display names and party order do not affect ownership. Other usernames receive no library entries. The loader filters the catalog before decoding, so another role's gameplay is never instantiated or added to Saved.
 
@@ -28,7 +28,7 @@ If AutoFarm is open, the matching gameplays appear immediately. Otherwise, they 
 
 ## Future additions
 
-Add an explicitly approved JSON document to the `entries` table in `ATD_Gameplays.lua`, with a unique `id`, `playerSlot`, `usernamePrefix`, and `revision`. The id must match a gameplay key inside the document. Keep role assignments I=P1, V=P2, S=P3. Publish that updated script; users can refresh Saved without another AutoFarm update. No P3 gameplay has been supplied or generated.
+Add an explicitly approved JSON document to the `entries` table in `ATD_Gameplays.lua`, with a unique `id`, `playerSlot`, `usernamePrefix`, and `revision`. The id must match a gameplay key inside the document. Keep role assignments I=P1, V=P2, S=P3. Publish that updated script; users can refresh Saved without another AutoFarm update.
 
 ## Checks
 
@@ -39,4 +39,4 @@ node tests/ATD_Gameplays.test.mjs
 node tests/AetherTD_AutoFarm_Lobby.test.mjs
 ```
 
-The catalog test checks both embedded documents against fingerprints of the supplied JSON files. The tests cover role isolation, exact payloads, purple styling, settings preservation, label conflicts, refreshes, account switching, pending imports, failures, and teleport persistence. Set `LUAU_WEB_MODULE` to an existing `luau-web/src/index.js` when installed elsewhere.
+The catalog test checks all five embedded documents against fingerprints of the supplied JSON files. The tests cover role isolation, exact payloads, purple styling, settings preservation, label conflicts, refreshes, account switching, pending imports, failures, and teleport persistence. Set `LUAU_WEB_MODULE` to an existing `luau-web/src/index.js` when installed elsewhere.
