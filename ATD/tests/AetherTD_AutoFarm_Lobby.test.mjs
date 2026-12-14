@@ -9,7 +9,7 @@ vm.loadstring(source,'AetherTD_AutoFarm.lua',true);
 const launcher=readFileSync(new URL('../Run_ATD_Calibration.lua',import.meta.url),'utf8');
 vm.loadstring(launcher,'Run_ATD_Calibration.lua',true);
 const catalog=readFileSync(new URL('../ATD_Gameplays.lua',import.meta.url),'utf8');
-const raids=[...catalog.matchAll(/json = \[==\[([\s\S]*?)\]==\]/g)].flatMap(m=>Object.values(JSON.parse(m[1]).gameplays)).filter(r=>r.label.startsWith('RaidHard3_'));
+const raids=[...catalog.matchAll(/json = \[==\[([\s\S]*?)\]==\]/g)].flatMap(m=>Object.values(JSON.parse(m[1]).gameplays)).filter(r=>/^RaidHard[34]_P/.test(r.label));
 const sessionCode=launcher.slice(launcher.indexOf('for _,item in pairs(catalog.plans)'),launcher.indexOf('assert(type(writefile)'));
 const recorder=launcher.slice(launcher.indexOf('local function capture(...)'),launcher.indexOf('\nlocal Http = game:GetService("HttpService")'));
 const harness=String.raw`
@@ -373,8 +373,10 @@ local _,_,_,pref=sharedGlobals.__AetherTD_Selection()
 assert(pref==0 and #off.calls.speed==0)
 off.cleanup(false)
 local raids=__RAIDS__
-assert(#raids==3)
-for i,rec in ipairs(raids) do
+assert(#raids==6)
+for _,rec in ipairs(raids) do
+ local i=tonumber(rec.label:match("_P(%d+)$"))
+ local cutoff=if rec.label:find("RaidHard4") then 46 else 48
  local Players={GetPlayers=function()return {1,2,3}end}
  local workspace={FindFirstChild=function()return nil end}
  local storage={GetAttribute=function(_,k)return k=="SelectedMap" and "Raid" or "Hard" end}
@@ -388,7 +390,7 @@ for i,rec in ipairs(raids) do
  for name in pairs(rec.towers) do table.insert(slots,{Name=name,Key="t_1"}) end
  local a=boot({match=true,pass=i<3,speed=1.5,fpsAlias=i==3,loadout=slots,settings={fpsCap=10,autoSpeed=2,selectedGameplay="C1Expert",autoSkipWave=false,autoSkills=false},calibration=session})
  assert(session.running and session.plan.label==rec.label and session.plan.slot==i,a.runtime.statusText)
- assert(session.args.metadata.settings.stopSkipAtWave==48 and session.args.metadata.settings.skipDelay==0.5)
+ assert(session.args.metadata.settings.stopSkipAtWave==cutoff and session.args.metadata.settings.skipDelay==0.5)
  assert(a.settings.autoSkills and a.settings.asapPlayback and not a.settings.autoSave and #a.calls.http==0)
  assert(a.calls.fps[1]==20 and session.args.metadata.settings.fpsCap==20 and session.args.metadata.settings.fpsRequestOk)
  a.click("+5") assert(a.calls.fps[#a.calls.fps]==20)
@@ -397,13 +399,13 @@ for i,rec in ipairs(raids) do
  assert(session.args.metadata.settings.autoSpeed==a.settings.autoSpeed)
  if i==3 then
   assert(a.settings.autoSpeed==0 and #a.calls.speed==0)
-  assert(math.abs(a.runtime.skipDelayFor(47)-.70666666667)<.000001)
+  assert(math.abs(a.runtime.skipDelayFor(cutoff-1)-.70666666667)<.000001)
   a.settings.autoSpeed=2 a.applySpeed() assert(#a.calls.speed==0,"Missing pass cannot downshift the match")
  else
   assert(a.settings.autoSpeed==2 and a.calls.speed[1]==2)
-  assert(a.runtime.skipDelayFor(47)==0.5)
+  assert(a.runtime.skipDelayFor(cutoff-1)==0.5)
  end
- assert(a.runtime.skipDelayFor(48)==nil)
+ assert(a.runtime.skipDelayFor(cutoff)==nil)
  assert(#session.args.steps==#rec.steps)
  assert(session.rec.IsRecording() and #session.rec.GetLines()>5)
  assert(session.bindings.enemyClient.Get and session.bindings.signals==session.testSignals)
@@ -442,7 +444,7 @@ for i,rec in ipairs(raids) do
  assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).autoSkipWave==false)
  assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).fpsCap==10)
 end
-table.insert(passed,"Bundled recorder for all RaidHard3 roles, service fallback, skip cutoff, loss export, settings isolation and error details")
+table.insert(passed,"Bundled recorder for all RaidHard3 and RaidHard4 roles, service fallback, skip cutoff, loss export, settings isolation and error details")
 return table.concat(passed,"\n")
 `;
 try {console.log(...await vm.loadstring(harness.replace('__RECORDER__',recorder).replace('__SESSION__',sessionCode).replace('__RAIDS__',lua(raids)).replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
