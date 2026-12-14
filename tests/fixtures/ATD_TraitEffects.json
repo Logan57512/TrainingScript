@@ -1,0 +1,146 @@
+{
+  "Fighter": {
+    "Effects": [
+      {
+        "Power": 0.05,
+        "Handler": "DamageMultiflier"
+      }
+    ]
+  },
+  "Christmas": {
+    "Effects": [
+      {
+        "Power": 0.4,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.175,
+        "Handler": "CooldownMultiflier"
+      },
+      {
+        "Power": 0.125,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Crystal": {
+    "Effects": [
+      {
+        "Power": 0.1,
+        "Handler": "IncomeMultiflier"
+      }
+    ]
+  },
+  "Holly": {
+    "Effects": [
+      {
+        "Power": 0.1,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.03,
+        "Handler": "CooldownMultiflier"
+      },
+      {
+        "Power": 0.05,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Dragon": {
+    "Effects": [
+      {
+        "Power": 0.15,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.1,
+        "Handler": "CooldownMultiflier"
+      },
+      {
+        "Power": 0.1,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Wish": {
+    "Effects": [
+      {
+        "Power": 0.03,
+        "Handler": "CooldownMultiflier"
+      }
+    ]
+  },
+  "Fantasy": {
+    "Effects": [
+      {
+        "Power": 0.3,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.15,
+        "Handler": "CooldownMultiflier"
+      },
+      {
+        "Power": 0.15,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Merry": {
+    "Effects": [
+      {
+        "Power": 0.05,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.03,
+        "Handler": "CooldownMultiflier"
+      }
+    ]
+  },
+  "Eye": {
+    "Effects": [
+      {
+        "Power": 0.075,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Hunter": {
+    "Effects": [
+      {
+        "Power": 0.1,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.1,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Santa": {
+    "Effects": [
+      {
+        "Power": 0.2,
+        "Handler": "DamageMultiflier"
+      },
+      {
+        "Power": 0.075,
+        "Handler": "CooldownMultiflier"
+      },
+      {
+        "Power": 0.075,
+        "Handler": "RangeMultiflier"
+      }
+    ]
+  },
+  "Speed": {
+    "Effects": [
+      {
+        "Power": 0.05,
+        "Handler": "CooldownMultiflier"
+      }
+    ]
+  }
+}
