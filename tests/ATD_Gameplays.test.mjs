@@ -1,0 +1,63 @@
+// Requires luau-web 1.5.1 (or set LUAU_WEB_MODULE to its src/index.js).
+const {LuauState}=await import(process.env.LUAU_WEB_MODULE || 'luau-web');
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+const source=readFileSync(new URL('../ATD_Gameplays.lua',import.meta.url),'utf8');
+const entries=[...source.matchAll(/id = "(C1E3Idle_P[12])", playerSlot = (\d), usernamePrefix = "([IV])", revision = 1, json = \[==\[\n([\s\S]*?)\n\]==\]/g)];
+assert.equal(entries.length,2,'Only the two supplied gameplays may be embedded');
+const lua=v=>v===null?'nil':Array.isArray(v)?'{'+v.map(lua).join(',')+'}':typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>'['+lua(k)+']='+lua(x)).join(',')+'}':typeof v==='string'?JSON.stringify(v):String(v);
+const fixtures=entries.map((entry,index)=>{
+ const [_,id,role,prefix,raw]=entry;
+ const doc=JSON.parse(raw);
+ assert.deepEqual(Object.keys(doc.gameplays),[id]);
+ assert.equal(Number(role),index+1);
+ assert.equal(prefix,index===0?'I':'V');
+ const originalFingerprints={C1E3Idle_P1:'19a693f43519f58672ecd1361f521c6f26d48b09384d2872591f5feb95e3bedb',C1E3Idle_P2:'19aecf7be4eff366a0e27342a86f69915adb2afab044b8cc03aabd5fd90ea908'};
+ assert.equal(createHash('sha256').update(JSON.stringify(doc)).digest('hex'),originalFingerprints[id],'Embedded JSON must preserve the supplied document');
+ return {raw,doc};
+});
+const vm=await LuauState.createAsync();
+vm.loadstring(source,'ATD_Gameplays.lua',true);
+const harness=`
+local fixtures=${lua(fixtures)}
+local decoded={}
+local _G={}
+local player={Name="IPlayer",DisplayName="VDisplay"}
+local function copy(t)if type(t)~="table"then return t end local o={}for k,v in pairs(t)do o[k]=copy(v)end return o end
+local game={GetService=function(self,n)
+ if n=="Players"then return {LocalPlayer=player}end
+ assert(n=="HttpService")
+ return {JSONDecode=function(self,raw)
+  for i,f in ipairs(fixtures)do if raw:match("^%s*(.-)%s*$")==f.raw:match("^%s*(.-)%s*$")then table.insert(decoded,i)return copy(f.doc)end end
+  error("Unexpected JSON")
+ end}
+end}
+local print=function()end local warn=function()end
+local function run(...)
+${source}
+end
+local catalog=run("module")
+assert(#decoded==0,"Module import must not decode any gameplay")
+for _,name in ipairs({"IPlayer","iLower","VPlayer","vLower","SPlayer","Other",""})do
+ decoded={}
+ local p=catalog.BuildForUsername(name)
+ local count=0 for _ in pairs(p.gameplays)do count+=1 end
+ local first=name:sub(1,1):upper()
+ if first=="I"or first=="V"then
+  local role=first=="I"and 1 or 2
+  local id="C1E3Idle_P"..role
+  assert(count==1 and p.playerSlot==role and p.gameplays[id]and #decoded==1 and decoded[1]==role)
+  assert(p.gameplays[id]._atdLibrary.usernamePrefix==first and p.gameplays[id]._atdLibrary.playerSlot==role)
+  assert(p.settings==nil,"File settings must not change the player configuration")
+ else assert(count==0 and #decoded==0,"Unpublished or unmatched roles must not decode other players' gameplays")end
+end
+decoded={} run()
+assert(_G.__AetherTD_PendingGameplays.gameplays.C1E3Idle_P1 and #decoded==1 and decoded[1]==1)
+local received
+_G.__AetherTD_ImportGameplays=function(p)received=p return true,1 end
+player.Name="VPlayer"decoded={} run()
+assert(received.gameplays.C1E3Idle_P2 and not received.gameplays.C1E3Idle_P1 and #decoded==1 and decoded[1]==2)
+return "Catalog: exact attached data; I/V/lowercase roles; S and unknown usernames empty; decode isolation; settings ignored; standalone before/after AutoFarm"
+`;
+try{console.log(...await vm.loadstring(harness,'catalog-regression',true)());}finally{vm.destroy();}
