@@ -21,6 +21,7 @@
 ]]
 
 -- ATD_CALIBRATION_V1
+-- ATD_SPEED_TIMING_V1
 local Cal = ...
 if type(Cal) ~= "table" or Cal.calibrationVersion ~= 1 then Cal = nil end
 local Players = game:GetService("Players")
@@ -133,6 +134,7 @@ local fnSetclipboard = if type(_env.setclipboard) == "function" then _env.setcli
 local fnSetFpsCap = if type(_env.setfpscap) == "function"
 	then _env.setfpscap
 	elseif type(_env.set_fps_cap) == "function" then _env.set_fps_cap
+	elseif type(_env.setfps) == "function" then _env.setfps
 	else nil
 local sharedStore = if type(_env.shared) == "table" then _env.shared else nil
 Lobby.queueLoader = _env.queue_on_teleport or _env.queueonteleport
@@ -332,13 +334,16 @@ if Cal then
 	Settings.readyDelay=1
 	Settings.skipDelay=0.5
 	Settings.autoReady=true
-	Settings.autoSpeed=2
+	-- Carry unsaved changes across the session handoff, including Off (0).
+	if Cal.live and type(Cal.live.autoSpeed) == "number" then
+		Settings.autoSpeed = Cal.live.autoSpeed
+	end
 	Settings.autoSkipWave=true
 	Settings.autoSkills=true
 	Settings.asapPlayback=true
 	Settings.bossAutoSellEnabled=false
 	Settings.uiMinimized=true
-	Settings.fpsCap=0
+	Settings.fpsCap=20
 	Settings.antiAfk=false
 end
 
@@ -388,9 +393,18 @@ end
 
 local function applyFpsCap(fps: number)
 	local target = math.clamp(math.floor((tonumber(fps) or 0) + 0.5), 0, 240)
+	if Cal then
+		target = if target == 0 then 20 else math.clamp(target, 10, 20)
+		Cal.fpsCap = target
+		Cal.fpsRequestOk = false
+	end
 	Settings.fpsCap = target
 	if fnSetFpsCap then
-		pcall(fnSetFpsCap, target)
+		local ok, result = pcall(fnSetFpsCap, target)
+		if Cal then Cal.fpsRequestOk = ok and result ~= false end
+	end
+	if Cal and not Cal.fpsRequestOk then
+		warn("[Calibration] FPS limit unavailable. Check the device's frame rate.")
 	end
 end
 
@@ -1364,6 +1378,15 @@ function PlayerRuntime.setSkip(record)
 	PlayerRuntime.skipSession = { config = if type(cfg) == "table" then cfg else {} }
 end
 
+function PlayerRuntime.matchSpeed()
+	local ok, speed = pcall(function() return TimeService:GetGameSpeed() end)
+	if ok and type(speed) == "number" and speed > 0 and speed < math.huge then return speed end
+	return 2
+end
+
+-- The configured delay is measured at 2x. Include estimated vote transit
+-- in the game-time target, then subtract it once in wall seconds.
+PlayerRuntime.voteLatency = 0.12
 function PlayerRuntime.skipDelayFor(wave)
 	if not alive or not Settings.autoFarmEnabled or MatchState.gameOver then return nil end
 	local cfg = PlayerRuntime.skipSession.config
@@ -1375,7 +1398,8 @@ function PlayerRuntime.skipDelayFor(wave)
 	end
 	local delay = cfg.skipDelay
 	if type(delay) ~= "number" or not (delay >= 0 and delay < math.huge) then delay = Settings.skipDelay end
-	return math.max(0.1, delay)
+	local target = 2 * (math.max(0.1, delay) + PlayerRuntime.voteLatency)
+	return math.max(0.1, target / PlayerRuntime.matchSpeed() - PlayerRuntime.voteLatency), target
 end
 
 PlayerRuntime.setSkip(nil)
@@ -1757,9 +1781,8 @@ local function applyPreferredSpeed()
 	end
 	if targetSpeed == 2 then
 		local hasPass = LocalPlayer:GetAttribute(GamePassBenefits.SPEED_ATTRIBUTE) == true
-		if not hasPass then
-			targetSpeed = 1.5
-		end
+		-- An account without 2x must not lower a teammate's shared speed.
+		if not hasPass then return end
 	end
 	pcall(function()
 		if TimeService:GetGameSpeed() ~= targetSpeed then
@@ -3045,21 +3068,42 @@ table.insert(Connections, ClientSignals.WaveStarted:Connect(function(wave)
 	end
 end))
 
+-- Recalculate a pending vote when the shared speed changes. Old callbacks
+-- cannot vote after a reschedule, a wave transition or a playback switch.
+function PlayerRuntime.scheduleVote(session, pending, delay)
+	pending.revision += 1
+	local revision = pending.revision
+	task.delay(delay, function()
+		if session ~= PlayerRuntime.skipSession or session.pending ~= pending or pending.revision ~= revision then return end
+		session.pending = nil
+		if pending.wave ~= MatchState.wave or not PlayerRuntime.skipDelayFor(pending.wave) then return end
+		pcall(function() Net.GameEvent.VoteSkip.Fire() end)
+	end)
+end
+
 table.insert(Connections, ClientSignals.CanSkip:Connect(function()
 	local session, wave = PlayerRuntime.skipSession, MatchState.wave
-	local delay = PlayerRuntime.skipDelayFor(wave)
-	if not delay or session.pending == wave then return end
-	session.pending = wave
-	task.delay(delay, function()
-		if session.pending == wave then session.pending = nil end
-		if session ~= PlayerRuntime.skipSession or wave ~= MatchState.wave then return end
-		if PlayerRuntime.skipDelayFor(wave) then
-			pcall(function()
-				Net.GameEvent.VoteSkip.Fire()
-			end)
-		end
-	end)
+	local delay, target = PlayerRuntime.skipDelayFor(wave)
+	if not delay or (session.pending and session.pending.wave == wave) then return end
+	local pending = { wave = wave, deadline = getClockNow() + target, revision = 0 }
+	session.pending = pending
+	PlayerRuntime.scheduleVote(session, pending, delay)
 end))
+
+if ClientSignals.GameSpeedChanged then
+	table.insert(Connections, ClientSignals.GameSpeedChanged:Connect(function()
+		local session = PlayerRuntime.skipSession
+		local pending = session.pending
+		if not pending or pending.wave ~= MatchState.wave then return end
+		pending.revision += 1
+		task.defer(function()
+			if session ~= PlayerRuntime.skipSession or session.pending ~= pending or pending.wave ~= MatchState.wave then return end
+			local remaining = pending.deadline - getClockNow()
+			local delay = remaining / PlayerRuntime.matchSpeed() - PlayerRuntime.voteLatency
+			PlayerRuntime.scheduleVote(session, pending, math.max(0, delay))
+		end)
+	end))
+end
 
 -- Listen to BOTH GameEnding (fires immediately) and GameOver (fires after CalculateGainedTowersAsync)
 table.insert(Connections, ClientSignals.GameEnding:Connect(function(isWin)
@@ -3475,7 +3519,7 @@ end)
 -- Calibration can read the live selection before this UI unloads, even
 -- during the autosave debounce or with file autosave disabled.
 local function currentSelection()
-	return Settings.selectedGameplay, Gameplays[Settings.selectedGameplay], Settings.autoMatchStage
+	return Settings.selectedGameplay, Gameplays[Settings.selectedGameplay], Settings.autoMatchStage, Settings.autoSpeed
 end
 if not Cal then _G.__AetherTD_Selection = currentSelection end
 
@@ -4734,7 +4778,7 @@ do
 	addCorner(fpsRow, 6)
 	addPadding(fpsRow, 0, 5, 0, 8)
 
-	local fpsLbl = makeLabel(fpsRow, "FPS Cap (0=Off)", 11, THEME.FontMed, THEME.Text)
+	local fpsLbl = makeLabel(fpsRow, if Cal then "FPS Cap (10–20)" else "FPS Cap (0=Off)", 11, THEME.FontMed, THEME.Text)
 	fpsLbl.Size = UDim2.new(1, -130, 1, 0)
 
 	local minusBtn = makeButton(fpsRow, "-5", THEME.Card, THEME.Text)
@@ -4795,6 +4839,7 @@ do
 		setAndSaveFps(nxt)
 	end)
 
+	if Cal then offBtn.Text = "20" end
 	offBtn.MouseButton1Click:Connect(function()
 		setAndSaveFps(0)
 	end)
@@ -4824,7 +4869,7 @@ createCycleRow(TimingSetCard, "Auto Ready Delay", "readyDelay", {
 	{ label = "2.0s", value = 2.0 },
 	{ label = "3.0s", value = 3.0 },
 }, 1)
-createCycleRow(TimingSetCard, "Auto Skip Delay", "skipDelay", {
+createCycleRow(TimingSetCard, "Auto Skip Delay (2×)", "skipDelay", {
 	{ label = "0.2s", value = 0.2 },
 	{ label = "0.5s", value = 0.5 },
 	{ label = "1.0s", value = 1.0 },
@@ -4910,7 +4955,7 @@ ImportBtn.MouseButton1Click:Connect(function()
 				if record.settings == nil then
 					record.settings = { autoSkipWave = cfg.autoSkipWave, skipDelay = cfg.skipDelay, stopSkipAtWave = cfg.stopSkipAtWave }
 				end
-				cfg.autoSkipWave, cfg.skipDelay = nil, nil
+				cfg.autoSkipWave, cfg.skipDelay, cfg.autoSpeed = nil, nil, nil
 			end
 		end
 		for k, v in pairs(DEFAULT_SETTINGS) do
@@ -5002,6 +5047,7 @@ end
 
 if Cal then
 	Cal.chainSaintBuffs = true
+	Cal.matchSpeed = PlayerRuntime.matchSpeed
 	Cal.disable=function()
 		Settings.autoFarmEnabled=false
 		MatchState.replayGeneration+=1
@@ -5141,7 +5187,13 @@ if Settings.autoFarmEnabled then
 end
 
 if Cal then
-	if Cal.running then notify("Calibrating "..Cal.plan.label, THEME.Good) end
+	if Cal.running then
+		if Cal.fpsRequestOk then
+			notify(("Calibrating %s • %d FPS cap"):format(Cal.plan.label, Settings.fpsCap), THEME.Good)
+		else
+			notify("Calibrating "..Cal.plan.label.." • FPS cap unavailable", THEME.Warn)
+		end
+	end
 else
 	notify(if IsLobby then "Lobby setup ready! FPS and AFK settings are active." else "Aether AF v2.7 ready!", THEME.Good)
 end

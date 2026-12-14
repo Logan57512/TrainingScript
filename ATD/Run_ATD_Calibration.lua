@@ -698,7 +698,9 @@ function session.arm()
 	local plan=session.plan
 	local args = {managed=true,label=plan.label,steps=plan.steps,metadata={
 		playerSlot=plan.slot,partySize=session.count,run=session.completed+1,origin=plan.origin,
-		settings={asapPlayback=true,autoSkills=true,chainSaintBuffs=session.chainSaintBuffs,autoSkipWave=plan.settings.autoSkipWave,gameSpeed=2,
+		settings={asapPlayback=true,autoSkills=true,chainSaintBuffs=session.chainSaintBuffs,autoSkipWave=plan.settings.autoSkipWave,
+			gameSpeed=session.matchSpeed(),autoSpeed=session.autoSpeed,skipReferenceSpeed=2,
+			fpsCap=session.fpsCap,fpsRequestOk=session.fpsRequestOk,
 			skipDelay=plan.settings.skipDelay,stopSkipAtWave=plan.settings.stopSkipAtWave},
 		inventory=session.profiles, source=URL, dataVersion=catalog.dataVersion,
 	}}
@@ -765,6 +767,7 @@ function session.start(settings,saved,loadout,owned,utils,client)
 	local plan,msg=selectPlan(saved,stage,diff,count,equipped,selected,previous)
 	if not plan then return false,msg end
 	session.plan,session.profiles,session.map,session.diff,session.count=plan,profiles,stage,diff,count
+	session.autoSpeed=settings.autoSpeed
 	session.running=true
 	if not session.arm() then return false,"Capture could not start" end
 	settings.selectedGameplay=plan.label
@@ -780,14 +783,14 @@ assert(RUNS>=1 and RUNS%1==0,"Set RUNS to a positive whole number.")
 local pg=Players.LocalPlayer:WaitForChild("PlayerGui",10)
 assert(pg and not pg:FindFirstChild("AetherCalibration"),"Close the previous calibration panel before starting.")
 local source = game:HttpGet(URL)
-assert(source:find("-- ATD_CALIBRATION_V1",1,true),"Incompatible AutoFarm download. Reload the current ATD launcher.")
+assert(source:find("-- ATD_CALIBRATION_V1",1,true) and source:find("-- ATD_SPEED_TIMING_V1",1,true),"Incompatible AutoFarm download. Reload the current ATD launcher.")
 local play,err=loadstring(source,"AetherTD_AutoFarm.lua")
 assert(play,err)
 -- Read before AutoFarm unloads the previous UI. File settings are the fallback.
 if type(_G.__AetherTD_Selection) == "function" then
-	local ok,label,record=pcall(_G.__AetherTD_Selection)
+	local ok,label,record,_,autoSpeed=pcall(_G.__AetherTD_Selection)
 	if ok and type(label)=="string" then
-		session.live={label=label,record=record}
+		session.live={label=label,record=record,autoSpeed=autoSpeed}
 	end
 end
 play(session)

@@ -19,7 +19,7 @@ Ownership and purple-name metadata persist through autosave, JSON backup, and th
 ## Raid Hard
 Use ASAP Playback, Auto Cast Ready Skills, 2× speed and no automatic boss relocation. P2 needs Frozen Crown on Frost Princess. P3 uses Dragon Elder Wizard and Fantasy Galahad. P2 uses Hunter Rose & Iron.
 
-During playback, record.settings may set autoSkipWave, skipDelay in seconds and stopSkipAtWave (first wave without a vote, zero disables the cutoff). RaidHard3 uses true, 0.5 and 48. Timing persists after the last purchase until match end or playback cancellation. Saved preferences remain unchanged. Legacy library entries use the same fields from the document header.
+During playback, record.settings may set autoSkipWave, skipDelay in seconds at 2× and stopSkipAtWave (first wave without a vote, zero disables the cutoff). RaidHard3 uses true, 0.5 and 48. Auto Skip adjusts the wait to the actual match speed, even with Auto Game Speed off. Timing persists after the last purchase until match end or playback cancellation. Saved preferences remain unchanged. Legacy library entries use the same fields from the document header.
 
 ## Running the library separately
 

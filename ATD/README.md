@@ -15,7 +15,11 @@ assert(run, err)
 run()
 ```
 
-The launcher bundles the recorder and runs one match at 2× with ASAP playback, Auto Ready and Auto Cast enabled. It uses the selected gameplay’s Auto Skip preferences. RaidHard3 votes through wave 47 and stops voting at wave 48. Calibration settings are temporary. The client needs HTTP access, loadstring, writefile and readfile.
+The launcher bundles the recorder and runs one match with ASAP playback, Auto Ready and Auto Cast enabled. Calibration respects each account’s Auto Game Speed, including Off. For a party with two pass holders, set P1 and P2 to 2× and P3 to Off. An account set to 2× without the pass makes no speed request. Selecting 1.5× explicitly still requests that speed.
+
+Calibration requests a temporary 20 FPS cap on each device. You can lower it to 10 FPS in Config. An unavailable cap triggers a warning. The normal AutoFarm FPS preference stays saved.
+
+Auto Skip uses the selected gameplay’s preferences and the current shared match speed. Delay values are measured at 2×. A 0.5 s setting gives about 0.707 s at 1.5× or 1.12 s at 1×, assuming 0.12 s of vote latency. A speed change during the wait adjusts the remaining time. RaidHard3 votes through wave 47 and stops voting at wave 48. Calibration settings are temporary. The client needs HTTP access, loadstring, writefile and readfile.
 
 [AetherTD_Calibration.lua](AetherTD_Calibration.lua) is the standalone recorder for manual play. Run only one recorder per client. Calibration traces stay on your device.
 

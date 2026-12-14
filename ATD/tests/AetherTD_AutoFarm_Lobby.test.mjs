@@ -121,7 +121,11 @@ local function boot(config)
   ["Endless Mode"]={Mode="Endless",LayoutOrder=1,Difficulties={"Normal"}}}
  local matchSignals=setmetatable({},{__index=function(self,k)local s=signal()rawset(self,k,s)return s end})
  local gameClient={IsGameStarted=false,CurrentWave=0,SelectedDifficulty="Normal"}
- local timeService={Now=function()return elapsed end,GetGameSpeed=function()return 1 end}
+ local actualSpeed=config.speed or 1
+ player:SetAttribute("HasSpeedPass",config.pass==true)
+ calls.speed={}
+ local timeService={Now=function()return elapsed end,GetGameSpeed=function()return actualSpeed end,
+  SetGameSpeed=function(_,v)table.insert(calls.speed,v) actualSpeed=v end}
  local net=setmetatable({DataService={GetDataValue={Invoke=function(key)return promise(key=="Loadout"and inventoryLoadout or owned)end}}},
   {__index=function(self,k)local t=setmetatable({},{__index=function(self,n)return {Fire=function(...)table.insert(calls.battle,{k,n})end}end})return t end})
  local registry={_isStarted=true,GetService=function(self,n)
@@ -152,7 +156,7 @@ local function boot(config)
  local function require(m)
   assert(m,"Missing module")table.insert(calls.modules,m.Path)
   local n=m.Name
-  if n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return config.towerData or {ByName={}}
+  if n=="GamePassBenefits"then return {SPEED_ATTRIBUTE="HasSpeedPass"} elseif n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return config.towerData or {ByName={}}
   elseif n=="TraitData"then return traitData elseif n=="MapData"then return mapData elseif n=="TowerUtils"then return towerUtils elseif n=="ClientSignals"then return matchSignals
   elseif n=="InventoryClient"then return inventory elseif n=="PartyController"then return party
   elseif n=="StageSelectionUI"then return {Open=function()calls.openStage=true end}end
@@ -160,6 +164,7 @@ local function boot(config)
  end
  local _G=sharedGlobals
  local env={setfpscap=function(v)table.insert(calls.fps,v)end}
+ if config.fpsAlias then env.setfps=env.setfpscap env.setfpscap=nil end
  if not config.noQueue then env.queue_on_teleport=function(s)table.insert(calls.queue,s)end end
  if config.remotePayload then env.loadstring=function(raw)
   assert(raw=="catalog-stub")
@@ -173,7 +178,7 @@ local function boot(config)
  local Vector2={new=function()return {}end}local Font={new=function()return {}end}
  local function start(...)
 __SOURCE__
-return {runtime=PlayerRuntime,settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
+return {applySpeed=applyPreferredSpeed,runtime=PlayerRuntime,settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
  end
  local api=start(config.calibration)
  function api.find(n)for _,o in ipairs(objects)do if o.Name==n and not o.Destroyed then return o end end error("Missing object "..n)end
@@ -346,6 +351,11 @@ assert(#teleporting.calls.equip==0,"Teleport must cancel pending loadout work")t
 local inMatch=boot({match=true,gameplays=teams,owned=bestOwned})
 inMatch.select("A")assert(inMatch.calls.unequip==0 and #inMatch.calls.equip==0,"Match Select must not change lobby loadouts")inMatch.cleanup(false)
 table.insert(passed,"Best loadout: repeated Select, new copies, trait-before-level ranking, farm Crystal, artifact ties, exact verification, missing/oversized preflight, rollback, server rejection, latest selection during sync/clear/equip, serialized RPCs, unload/teleport cancellation, match isolation")
+local off=boot({match=true,pass=true,settings={autoSpeed=0}})
+off.applySpeed()
+local _,_,_,pref=sharedGlobals.__AetherTD_Selection()
+assert(pref==0 and #off.calls.speed==0)
+off.cleanup(false)
 local raids=__RAIDS__
 assert(#raids==3)
 for i,rec in ipairs(raids) do
@@ -360,18 +370,32 @@ for i,rec in ipairs(raids) do
   return {IsRecording=function()return active end,Stop=function()active=false end}
  end
  __SESSION__
- session.live={label=rec.label,record=rec}
+ session.live={label=rec.label,record=rec,autoSpeed=if i==3 then 0 else nil}
  local slots={}
  for name in pairs(rec.towers) do table.insert(slots,{Name=name,Key="t_1"}) end
- local a=boot({match=true,loadout=slots,settings={selectedGameplay="C1Expert",autoSkipWave=false,autoSkills=false},calibration=session})
+ local a=boot({match=true,pass=i<3,speed=1.5,fpsAlias=i==3,loadout=slots,settings={fpsCap=10,autoSpeed=2,selectedGameplay="C1Expert",autoSkipWave=false,autoSkills=false},calibration=session})
  assert(session.running and session.plan.label==rec.label and session.plan.slot==i)
  assert(session.args.metadata.settings.stopSkipAtWave==48 and session.args.metadata.settings.skipDelay==0.5)
  assert(a.settings.autoSkills and a.settings.asapPlayback and not a.settings.autoSave and #a.calls.http==0)
- assert(a.runtime.skipDelayFor(47)==0.5 and a.runtime.skipDelayFor(48)==nil)
+ assert(a.calls.fps[1]==20 and session.args.metadata.settings.fpsCap==20 and session.args.metadata.settings.fpsRequestOk)
+ a.click("+5") assert(a.calls.fps[#a.calls.fps]==20)
+ a.click("-5") a.click("-5") assert(a.calls.fps[#a.calls.fps]==10)
+ assert(session.args.metadata.settings.skipReferenceSpeed==2 and session.args.metadata.settings.gameSpeed==1.5)
+ assert(session.args.metadata.settings.autoSpeed==a.settings.autoSpeed)
+ if i==3 then
+  assert(a.settings.autoSpeed==0 and #a.calls.speed==0)
+  assert(math.abs(a.runtime.skipDelayFor(47)-.70666666667)<.000001)
+  a.settings.autoSpeed=2 a.applySpeed() assert(#a.calls.speed==0,"Missing pass cannot downshift the match")
+ else
+  assert(a.settings.autoSpeed==2 and a.calls.speed[1]==2)
+  assert(a.runtime.skipDelayFor(47)==0.5)
+ end
+ assert(a.runtime.skipDelayFor(48)==nil)
  assert(#session.args.steps==#rec.steps)
  a.cleanup(false)
  assert(not active and not session.running)
  assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).autoSkipWave==false)
+ assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).fpsCap==10)
 end
 table.insert(passed,"Calibration preflight, all RaidHard3 slots, skip cutoff, no autosave or library reload and cleanup")
 return table.concat(passed,"\n")
