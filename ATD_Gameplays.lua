@@ -1,4 +1,4 @@
--- ATD gameplay library. Includes the supplied C1E3Idle and NorthSpeed3 gameplays.
+-- ATD gameplay library. Includes the supplied C1E3Idle, NorthSpeed3 and RaidHard3 gameplays.
 -- Usernames (Player.Name), case-insensitive: I -> P1, V -> P2, S -> P3.
 -- JSON is gameplay data; its settings are not applied to the player's configuration.
 -- AutoFarm calls this in module mode. Running it directly imports into an open
@@ -4638,6 +4638,2878 @@ local entries = {
 }
 
 ]==] },
+	{ id = "RaidHard3_P1", playerSlot = 1, usernamePrefix = "I", revision = 1, json = [==[
+{
+ "settings": {
+  "asapPlayback": true,
+  "autoSkills": true,
+  "autoSpeed": 2,
+  "autoReady": true,
+  "bossAutoSellEnabled": false,
+  "selectedGameplay": "RaidHard3_P1",
+  "autoMatchStage": false
+ },
+ "gameplays": {
+  "RaidHard3_P1": {
+   "map": "Raid",
+   "difficulty": "Hard",
+   "waves": 55,
+   "label": "RaidHard3_P1",
+   "baseTime": 1747.8333416771159,
+   "recordedAt": 1797269861,
+   "towers": {
+    "Dr. Omega": 3,
+    "Orvann": 3,
+    "Galahad": 4,
+    "Poseidon (Lord)": 4,
+    "Saint (Fallen)": 2
+   },
+   "steps": [
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "x": 2.7191848754882812,
+     "y": 0.078,
+     "z": -1.2348785400390625,
+     "t": 0.0,
+     "wave": 0,
+     "preWave": true
+    },
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "x": -1.7808151245117188,
+     "y": 0.078,
+     "z": -2.2348785400390625,
+     "t": 54.2709,
+     "wave": 3,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 1,
+     "t": 85.5032,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "x": 5.719184875488281,
+     "y": 0.078,
+     "z": -2.7348785400390625,
+     "t": 97.6922,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "x": -29.78081512451172,
+     "y": 0.077,
+     "z": -13.234878540039062,
+     "t": 100.0204,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "x": -30.78081512451172,
+     "y": 0.077,
+     "z": -10.234878540039062,
+     "t": 107.1223,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "x": -32.78081512451172,
+     "y": 0.077,
+     "z": -14.234878540039062,
+     "t": 107.8893,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 1,
+     "t": 112.0961,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 1,
+     "t": 118.9832,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 1,
+     "t": 127.9764,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 1,
+     "t": 131.2773,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 1,
+     "t": 145.9995,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 2,
+     "t": 149.3368,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 2,
+     "t": 155.0269,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 2,
+     "t": 161.6305,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 2,
+     "t": 170.6264,
+     "wave": 9,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 3,
+     "t": 191.9831,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 3,
+     "t": 192.6217,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 3,
+     "t": 202.8302,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 3,
+     "t": 213.0539,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 4,
+     "t": 219.0621,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 4,
+     "t": 234.3563,
+     "wave": 12,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 4,
+     "t": 234.9735,
+     "wave": 12,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 5,
+     "t": 255.6216,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 5,
+     "t": 270.9454,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 5,
+     "t": 276.6777,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 2,
+     "t": 277.3315,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 3,
+     "t": 282.1148,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 2,
+     "t": 294.7025,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 3,
+     "t": 297.9779,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "x": -7.280815124511719,
+     "y": 0.078,
+     "z": -19.234878540039062,
+     "t": 299.2231,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "toLevel": 1,
+     "t": 299.8076,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "toLevel": 2,
+     "t": 300.3539,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "toLevel": 3,
+     "t": 319.2867,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "x": -5.280815124511719,
+     "y": 0.078,
+     "z": -22.734878540039062,
+     "t": 320.1475,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "toLevel": 1,
+     "t": 320.7987,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "toLevel": 2,
+     "t": 321.4023,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "toLevel": 3,
+     "t": 340.615,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "x": -10.280815124511719,
+     "y": 0.078,
+     "z": -20.234878540039062,
+     "t": 341.7679,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "toLevel": 1,
+     "t": 342.3108,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "toLevel": 2,
+     "t": 342.9411,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "toLevel": 3,
+     "t": 361.8504,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "x": -4.280815124511719,
+     "y": 0.078,
+     "z": -17.734878540039062,
+     "t": 362.9278,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "toLevel": 1,
+     "t": 363.5783,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "toLevel": 2,
+     "t": 364.2058,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "toLevel": 3,
+     "t": 383.0475,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "x": 2.2191848754882812,
+     "y": 0.078,
+     "z": -18.234878540039062,
+     "t": 384.1264,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 1,
+     "t": 384.7232,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 2,
+     "t": 385.3671,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 3,
+     "t": 392.2239,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "x": 1.2191848754882812,
+     "y": 0.078,
+     "z": -15.234878540039062,
+     "t": 395.6466,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 1,
+     "t": 398.9485,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 2,
+     "t": 404.2933,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 3,
+     "t": 404.9165,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "x": 4.719184875488281,
+     "y": 0.078,
+     "z": -16.234878540039062,
+     "t": 405.8728,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 1,
+     "t": 411.6126,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 2,
+     "t": 415.7706,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 3,
+     "t": 425.4218,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "x": 4.719184875488281,
+     "y": 0.078,
+     "z": -20.234878540039062,
+     "t": 426.4424,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 1,
+     "t": 427.0748,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 2,
+     "t": 427.7052,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 3,
+     "t": 436.9961,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "x": 0.21918487548828125,
+     "y": 0.078,
+     "z": -23.234878540039062,
+     "t": 439.4455,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "toLevel": 1,
+     "t": 446.6488,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "toLevel": 2,
+     "t": 447.2554,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "toLevel": 3,
+     "t": 447.8587,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "x": -0.7808151245117188,
+     "y": 0.078,
+     "z": -26.234878540039062,
+     "t": 448.8232,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "toLevel": 1,
+     "t": 452.1086,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "toLevel": 2,
+     "t": 458.3892,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "toLevel": 3,
+     "t": 467.9332,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 4,
+     "t": 468.4846,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 5,
+     "t": 480.7411,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 4,
+     "t": 489.165,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 5,
+     "t": 494.5059,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 4,
+     "t": 500.165,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 5,
+     "t": 510.3891,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "toLevel": 4,
+     "t": 523.3083,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 7,
+     "toLevel": 5,
+     "t": 537.6818,
+     "wave": 26,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "toLevel": 4,
+     "t": 552.9481,
+     "wave": 27,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 8,
+     "toLevel": 5,
+     "t": 560.1447,
+     "wave": 27,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "toLevel": 4,
+     "t": 574.1964,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 9,
+     "toLevel": 5,
+     "t": 580.1864,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "toLevel": 4,
+     "t": 594.2689,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 10,
+     "toLevel": 5,
+     "t": 596.7198,
+     "wave": 29,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 4,
+     "t": 605.0794,
+     "wave": 29,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 5,
+     "t": 616.5319,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 4,
+     "t": 620.137,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 5,
+     "t": 630.9891,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 4,
+     "t": 637.8857,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 5,
+     "t": 638.5434,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 4,
+     "t": 647.5401,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 5,
+     "t": 657.6912,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "toLevel": 4,
+     "t": 659.2217,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 15,
+     "toLevel": 5,
+     "t": 661.3453,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "toLevel": 4,
+     "t": 664.337,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Saint (Fallen)",
+     "seqId": 16,
+     "toLevel": 5,
+     "t": 674.1771,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 11,
+     "toLevel": 6,
+     "t": 680.4996,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 12,
+     "toLevel": 6,
+     "t": 686.8233,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 13,
+     "toLevel": 6,
+     "t": 698.8192,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon (Lord)",
+     "seqId": 14,
+     "toLevel": 6,
+     "t": 701.5242,
+     "wave": 34,
+     "preWave": false
+    }
+   ],
+   "settings": {
+    "autoSkipWave": true,
+    "skipDelay": 0.5,
+    "stopSkipAtWave": 48
+   }
+  }
+ }
+}
+
+]==] },
+	{ id = "RaidHard3_P2", playerSlot = 2, usernamePrefix = "V", revision = 1, json = [==[
+{
+ "settings": {
+  "asapPlayback": true,
+  "autoSkills": true,
+  "autoSpeed": 2,
+  "autoReady": true,
+  "bossAutoSellEnabled": false,
+  "selectedGameplay": "RaidHard3_P2",
+  "autoMatchStage": false
+ },
+ "gameplays": {
+  "RaidHard3_P2": {
+   "map": "Raid",
+   "difficulty": "Hard",
+   "waves": 55,
+   "label": "RaidHard3_P2",
+   "baseTime": 1747.8333416771159,
+   "recordedAt": 1797269861,
+   "towers": {
+    "Dr. Omega": 3,
+    "Orvann": 3,
+    "Dragon Slayer": 1,
+    "Rose & Iron": 2,
+    "Frost Princess": 3
+   },
+   "steps": [
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "x": -2.7808151245117188,
+     "y": 0.078,
+     "z": 0.7651214599609375,
+     "t": 0.0,
+     "wave": 0,
+     "preWave": true
+    },
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "x": 3.7191848754882812,
+     "y": 0.078,
+     "z": 1.7651214599609375,
+     "t": 53.9469,
+     "wave": 3,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 1,
+     "t": 85.7582,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "x": -5.280815124511719,
+     "y": 0.078,
+     "z": -1.7348785400390625,
+     "t": 98.2319,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "x": -27.28081512451172,
+     "y": 0.077,
+     "z": -11.234878540039062,
+     "t": 99.8827,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "x": -28.78081512451172,
+     "y": 0.078,
+     "z": -16.234878540039062,
+     "t": 107.2938,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "x": -26.28081512451172,
+     "y": 0.078,
+     "z": -14.234878540039062,
+     "t": 108.3375,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 1,
+     "t": 111.9034,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 1,
+     "t": 119.0531,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 1,
+     "t": 128.0539,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 1,
+     "t": 131.01,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 1,
+     "t": 145.6614,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 2,
+     "t": 149.2798,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 2,
+     "t": 155.0182,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 2,
+     "t": 161.6365,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 2,
+     "t": 170.6488,
+     "wave": 9,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 3,
+     "t": 191.9099,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 3,
+     "t": 192.516,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 3,
+     "t": 202.7332,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 3,
+     "t": 212.919,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "x": -9.780815124511719,
+     "y": 0.078,
+     "z": -15.234878540039062,
+     "t": 221.5287,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 1,
+     "t": 234.4249,
+     "wave": 12,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 2,
+     "t": 255.3928,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 4,
+     "t": 261.0911,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 4,
+     "t": 276.7271,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 4,
+     "t": 277.3839,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 4,
+     "toLevel": 5,
+     "t": 298.0559,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 5,
+     "toLevel": 5,
+     "t": 304.3434,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 6,
+     "toLevel": 5,
+     "t": 319.3655,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 2,
+     "t": 319.9632,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 3,
+     "t": 320.5664,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 2,
+     "t": 325.7163,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 3,
+     "t": 340.4271,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "x": -1.7808151245117188,
+     "y": 0.078,
+     "z": -14.234878540039062,
+     "t": 341.2739,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 1,
+     "t": 341.8329,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 2,
+     "t": 342.4845,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 3,
+     "t": 343.0927,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "x": -2.7808151245117188,
+     "y": 0.078,
+     "z": -11.234878540039062,
+     "t": 343.9409,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 1,
+     "t": 344.5764,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 2,
+     "t": 347.0219,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 3,
+     "t": 361.6644,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "x": -5.280815124511719,
+     "y": 0.078,
+     "z": -14.234878540039062,
+     "t": 362.6601,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 1,
+     "t": 363.306,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 2,
+     "t": 363.9442,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 3,
+     "t": 364.5149,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "x": 0.7191848754882812,
+     "y": 0.078,
+     "z": -11.734878540039062,
+     "t": 365.2778,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 1,
+     "t": 371.2458,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 2,
+     "t": 374.7868,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 3,
+     "t": 382.8825,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "x": -6.280815124511719,
+     "y": 0.078,
+     "z": -11.234878540039062,
+     "t": 383.662,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 1,
+     "t": 384.2777,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 2,
+     "t": 384.889,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 3,
+     "t": 389.7473,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 3,
+     "t": 404.1567,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 4,
+     "t": 404.7591,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 1,
+     "toLevel": 5,
+     "t": 417.3711,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 4,
+     "t": 425.4708,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 2,
+     "toLevel": 5,
+     "t": 432.4094,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 4,
+     "t": 439.909,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dr. Omega",
+     "seqId": 3,
+     "toLevel": 5,
+     "t": 446.7637,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 4,
+     "t": 452.1891,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 5,
+     "t": 467.7852,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 4,
+     "t": 468.3945,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 5,
+     "t": 487.0366,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 4,
+     "t": 489.1799,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 5,
+     "t": 500.6254,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 4,
+     "t": 510.5038,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 5,
+     "t": 521.657,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 4,
+     "t": 531.6019,
+     "wave": 26,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 5,
+     "t": 537.8802,
+     "wave": 26,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 4,
+     "t": 552.9058,
+     "wave": 27,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 5,
+     "t": 574.1777,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 8,
+     "toLevel": 6,
+     "t": 580.53,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Rose & Iron",
+     "seqId": 9,
+     "toLevel": 6,
+     "t": 595.1887,
+     "wave": 29,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 6,
+     "t": 601.738,
+     "wave": 29,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 10,
+     "toLevel": 7,
+     "t": 616.7811,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 6,
+     "t": 636.3154,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 11,
+     "toLevel": 7,
+     "t": 640.4763,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 6,
+     "t": 659.112,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Frost Princess",
+     "seqId": 12,
+     "toLevel": 7,
+     "t": 662.059,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 6,
+     "t": 680.3511,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Dragon Slayer",
+     "seqId": 7,
+     "toLevel": 7,
+     "t": 704.993,
+     "wave": 34,
+     "preWave": false
+    }
+   ],
+   "settings": {
+    "autoSkipWave": true,
+    "skipDelay": 0.5,
+    "stopSkipAtWave": 48
+   }
+  }
+ }
+}
+
+]==] },
+	{ id = "RaidHard3_P3", playerSlot = 3, usernamePrefix = "S", revision = 1, json = [==[
+{
+ "settings": {
+  "asapPlayback": true,
+  "autoSkills": true,
+  "autoSpeed": 2,
+  "autoReady": true,
+  "bossAutoSellEnabled": false,
+  "selectedGameplay": "RaidHard3_P3",
+  "autoMatchStage": false
+ },
+ "gameplays": {
+  "RaidHard3_P3": {
+   "map": "Raid",
+   "difficulty": "Hard",
+   "waves": 55,
+   "label": "RaidHard3_P3",
+   "baseTime": 1747.8333416771159,
+   "recordedAt": 1797269861,
+   "towers": {
+    "Elder Wizard": 3,
+    "Orvann": 3,
+    "Kitsune Samurai": 4,
+    "Galahad": 4,
+    "Poseidon": 5
+   },
+   "steps": [
+    {
+     "type": "Place",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "x": -0.7808151245117188,
+     "y": 0.078,
+     "z": -8.734878540039062,
+     "t": 0.0,
+     "wave": 0,
+     "preWave": true
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "toLevel": 1,
+     "t": 56.4289,
+     "wave": 3,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "toLevel": 2,
+     "t": 99.6703,
+     "wave": 5,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "x": -33.78081512451172,
+     "y": 0.077,
+     "z": -11.234878540039062,
+     "t": 107.0328,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "x": -31.78081512451172,
+     "y": 0.078,
+     "z": -17.234878540039062,
+     "t": 108.259,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "x": -28.28081512451172,
+     "y": 0.077,
+     "z": -8.234878540039062,
+     "t": 112.2164,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "toLevel": 1,
+     "t": 119.1374,
+     "wave": 6,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "toLevel": 1,
+     "t": 128.1159,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "toLevel": 1,
+     "t": 128.7007,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "toLevel": 2,
+     "t": 133.4873,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "toLevel": 2,
+     "t": 144.5761,
+     "wave": 7,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "toLevel": 2,
+     "t": 149.4194,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "toLevel": 3,
+     "t": 158.3627,
+     "wave": 8,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "toLevel": 3,
+     "t": 170.6669,
+     "wave": 9,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "toLevel": 3,
+     "t": 171.3192,
+     "wave": 9,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "toLevel": 4,
+     "t": 191.6763,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "toLevel": 4,
+     "t": 192.2918,
+     "wave": 10,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "toLevel": 4,
+     "t": 213.001,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 1,
+     "toLevel": 5,
+     "t": 219.0301,
+     "wave": 11,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 2,
+     "toLevel": 5,
+     "t": 234.3585,
+     "wave": 12,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Orvann",
+     "seqId": 3,
+     "toLevel": 5,
+     "t": 244.5735,
+     "wave": 12,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "toLevel": 3,
+     "t": 255.6764,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "x": 3.7191848754882812,
+     "y": 0.078,
+     "z": -13.234878540039062,
+     "t": 256.7941,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "toLevel": 1,
+     "t": 257.4535,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "toLevel": 2,
+     "t": 258.0652,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "toLevel": 3,
+     "t": 258.6991,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "x": -4.280815124511719,
+     "y": 0.078,
+     "z": -8.234878540039062,
+     "t": 259.924,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "toLevel": 1,
+     "t": 260.5434,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "toLevel": 2,
+     "t": 261.1181,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "toLevel": 3,
+     "t": 270.983,
+     "wave": 13,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "x": 2.7191848754882812,
+     "y": 0.078,
+     "z": -9.234878540039062,
+     "t": 276.8735,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "toLevel": 1,
+     "t": 277.533,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "toLevel": 2,
+     "t": 278.1045,
+     "wave": 14,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "toLevel": 3,
+     "t": 297.8582,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "x": -9.780815124511719,
+     "y": 0.078,
+     "z": -11.734878540039062,
+     "t": 298.7462,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "toLevel": 1,
+     "t": 299.288,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "toLevel": 2,
+     "t": 299.8395,
+     "wave": 15,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "toLevel": 3,
+     "t": 319.3483,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "x": -7.780815124511719,
+     "y": 0.078,
+     "z": -8.234878540039062,
+     "t": 320.118,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "toLevel": 1,
+     "t": 320.6716,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "toLevel": 2,
+     "t": 336.2634,
+     "wave": 16,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "toLevel": 3,
+     "t": 340.5047,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "x": -1.7808151245117188,
+     "y": 0.078,
+     "z": -5.7348785400390625,
+     "t": 341.703,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "toLevel": 1,
+     "t": 350.6645,
+     "wave": 17,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "toLevel": 2,
+     "t": 361.7169,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "toLevel": 3,
+     "t": 371.3256,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "x": -12.280815124511719,
+     "y": 0.078,
+     "z": -17.734878540039062,
+     "t": 372.9829,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "toLevel": 1,
+     "t": 379.0348,
+     "wave": 18,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "toLevel": 2,
+     "t": 382.9828,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "toLevel": 3,
+     "t": 383.6363,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "x": -12.780815124511719,
+     "y": 0.078,
+     "z": -22.234878540039062,
+     "t": 384.8433,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "toLevel": 1,
+     "t": 393.8629,
+     "wave": 19,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "toLevel": 2,
+     "t": 404.0073,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "toLevel": 3,
+     "t": 404.6034,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "x": -14.780815124511719,
+     "y": 0.078,
+     "z": -19.734878540039062,
+     "t": 405.8023,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "toLevel": 1,
+     "t": 406.373,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "toLevel": 2,
+     "t": 415.3947,
+     "wave": 20,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "toLevel": 3,
+     "t": 425.5949,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "x": -12.780815124511719,
+     "y": 0.078,
+     "z": -14.234878540039062,
+     "t": 426.4047,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "toLevel": 1,
+     "t": 427.0401,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "toLevel": 2,
+     "t": 427.5987,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "toLevel": 3,
+     "t": 439.6036,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "x": 5.719184875488281,
+     "y": 0.078,
+     "z": -10.734878540039062,
+     "t": 441.3426,
+     "wave": 21,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "toLevel": 1,
+     "t": 446.7156,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "toLevel": 2,
+     "t": 447.2759,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "toLevel": 3,
+     "t": 447.9052,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "x": 1.7191848754882812,
+     "y": 0.078,
+     "z": -6.2348785400390625,
+     "t": 449.1277,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "toLevel": 1,
+     "t": 449.7545,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "toLevel": 2,
+     "t": 450.311,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "toLevel": 3,
+     "t": 456.8789,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "x": 7.219184875488281,
+     "y": 0.078,
+     "z": -14.234878540039062,
+     "t": 458.6103,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "toLevel": 1,
+     "t": 459.177,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "toLevel": 2,
+     "t": 460.3622,
+     "wave": 22,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "toLevel": 3,
+     "t": 467.8606,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "x": -5.280815124511719,
+     "y": 0.078,
+     "z": -5.2348785400390625,
+     "t": 469.0226,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "toLevel": 1,
+     "t": 469.5821,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "toLevel": 2,
+     "t": 470.204,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "toLevel": 3,
+     "t": 471.7567,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Place",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "x": 7.219184875488281,
+     "y": 0.078,
+     "z": -18.234878540039062,
+     "t": 474.1907,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "toLevel": 1,
+     "t": 475.7336,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "toLevel": 2,
+     "t": 479.3449,
+     "wave": 23,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "toLevel": 3,
+     "t": 489.2627,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "toLevel": 4,
+     "t": 489.813,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 4,
+     "toLevel": 5,
+     "t": 494.0079,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "toLevel": 4,
+     "t": 497.308,
+     "wave": 24,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 5,
+     "toLevel": 5,
+     "t": 510.4897,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "toLevel": 4,
+     "t": 511.0621,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Elder Wizard",
+     "seqId": 6,
+     "toLevel": 5,
+     "t": 511.6087,
+     "wave": 25,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "toLevel": 4,
+     "t": 531.6974,
+     "wave": 26,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 7,
+     "toLevel": 5,
+     "t": 553.0467,
+     "wave": 27,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "toLevel": 4,
+     "t": 560.2244,
+     "wave": 27,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 8,
+     "toLevel": 5,
+     "t": 574.0366,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "toLevel": 4,
+     "t": 588.4161,
+     "wave": 28,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 9,
+     "toLevel": 5,
+     "t": 599.2521,
+     "wave": 29,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "toLevel": 4,
+     "t": 616.3082,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Kitsune Samurai",
+     "seqId": 10,
+     "toLevel": 5,
+     "t": 626.4483,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "toLevel": 4,
+     "t": 636.0925,
+     "wave": 30,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 11,
+     "toLevel": 5,
+     "t": 637.8925,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "toLevel": 4,
+     "t": 648.7084,
+     "wave": 31,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 12,
+     "toLevel": 5,
+     "t": 659.1611,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "toLevel": 4,
+     "t": 660.0179,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 13,
+     "toLevel": 5,
+     "t": 664.8631,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "toLevel": 4,
+     "t": 676.5343,
+     "wave": 32,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Galahad",
+     "seqId": 14,
+     "toLevel": 5,
+     "t": 680.4214,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "toLevel": 4,
+     "t": 680.9733,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 15,
+     "toLevel": 5,
+     "t": 686.0407,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "toLevel": 4,
+     "t": 696.2198,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 16,
+     "toLevel": 5,
+     "t": 698.6173,
+     "wave": 33,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "toLevel": 4,
+     "t": 701.3688,
+     "wave": 34,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 17,
+     "toLevel": 5,
+     "t": 701.9776,
+     "wave": 34,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "toLevel": 4,
+     "t": 704.6983,
+     "wave": 34,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 18,
+     "toLevel": 5,
+     "t": 708.5957,
+     "wave": 34,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "toLevel": 4,
+     "t": 713.1121,
+     "wave": 34,
+     "preWave": false
+    },
+    {
+     "type": "Upgrade",
+     "towerName": "Poseidon",
+     "seqId": 19,
+     "toLevel": 5,
+     "t": 719.0657,
+     "wave": 34,
+     "preWave": false
+    }
+   ],
+   "settings": {
+    "autoSkipWave": true,
+    "skipDelay": 0.5,
+    "stopSkipAtWave": 48
+   }
+  }
+ }
+}
+
+]==] },
 }
 
 function Catalog.BuildForUsername(username: string): any
@@ -4655,6 +7527,11 @@ function Catalog.BuildForUsername(username: string): any
 		local document = HttpService:JSONDecode(entry.json)
 		local record = type(document) == "table" and type(document.gameplays) == "table" and document.gameplays[entry.id]
 		assert(type(record) == "table" and type(record.steps) == "table" and #record.steps > 0, "Invalid gameplay: " .. entry.id)
+		-- Older single-gameplay exports keep timing in the document header.
+		if record.settings == nil and type(document.settings) == "table" then
+			local cfg = document.settings
+			record.settings = { autoSkipWave = cfg.autoSkipWave, skipDelay = cfg.skipDelay, stopSkipAtWave = cfg.stopSkipAtWave }
+		end
 		record._atdLibrary = {
 			source = "ATD_Gameplays", id = entry.id, revision = entry.revision,
 			playerSlot = role, usernamePrefix = prefix,
