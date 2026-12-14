@@ -2,9 +2,12 @@
 const {LuauState}=await import(process.env.LUAU_WEB_MODULE || 'luau-web');
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../AetherTD_AutoFarm.lua', import.meta.url),'utf8');
+const traitEffects=JSON.parse(readFileSync(new URL('./fixtures/ATD_TraitEffects.json',import.meta.url),'utf8'));
+const lua=v=>v===null?'nil':Array.isArray(v)?'{'+v.map(lua).join(',')+'}':typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>'['+lua(k)+']='+lua(x)).join(',')+'}':typeof v==='string'?JSON.stringify(v):String(v);
 const vm=await LuauState.createAsync();
 vm.loadstring(source,'AetherTD_AutoFarm.lua',true);
 const harness=String.raw`
+local traitData={ByName=__TRAIT_EFFECTS__}
 local function clone(t)
  if type(t)~="table" then return t end
  local out={} for k,v in pairs(t) do out[k]=clone(v) end return out
@@ -22,7 +25,7 @@ local function decode(s) assert(jsonStore[s],"Invalid JSON") return clone(jsonSt
 local handoff={} local sharedGlobals={} local passed={}
 local function boot(config)
  config=config or {}
- local calls={modules={},fps={},battle={},party={},equip={},queue={},http={}} local objects={}
+ local calls={modules={},fps={},battle={},party={},equip={},unequip=0,activeMutations=0,maxMutations=0,queue={},http={}} local objects={}
  local elapsed=0 local jobs={}
  local function resume(co,...)
   local ok,delay=coroutine.resume(co,...)
@@ -68,7 +71,7 @@ local function boot(config)
  local utils=node("Utils",nil,modules)node("TowerUtils","ModuleScript",utils)node("TowerAssets","ModuleScript",utils)
  node("Net","ModuleScript",sh)
  local settings=node("Settings",nil,rs)local data=node("Data",nil,settings)
- node("TowerData","ModuleScript",data)node("MapData","ModuleScript",data)
+ node("TowerData","ModuleScript",data)node("MapData","ModuleScript",data)node("TraitData","ModuleScript",data)
  local ui=node("UI",nil,rs)local views=node("Views",nil,ui)node("StageSelectionUI","ModuleScript",views)
  local starter=node("StarterPlayer")local scripts=node("StarterPlayerScripts",nil,starter)
  local workspace=node("Workspace") workspace.CurrentCamera={ViewportSize={X=1280,Y=720},GetPropertyChangedSignal=function()return signal()end}
@@ -76,15 +79,33 @@ local function boot(config)
  if config.settings then player:SetAttribute("AetherTD_AF_Settings",encode(config.settings))end
  if config.gameplays then player:SetAttribute("AetherTD_AF_Gameplays",encode(config.gameplays))end
  local towers={} local inventoryLoadout=clone(config.loadout or {})local owned=clone(config.owned or {})
- local function promise(value,success)return {await=function()return success~=false,value end}end
+ local function promise(value,success,delay,commit)
+  return {await=function()
+   if delay then task.wait(delay)end
+   if commit then commit()end
+   return success~=false,value
+  end}
+ end
+ local function mutation(value,delay,commit)
+  calls.activeMutations+=1 calls.maxMutations=math.max(calls.maxMutations,calls.activeMutations)
+  return promise(value,true,delay,function()if commit then commit()end calls.activeMutations-=1 end)
+ end
  local inventory={Refresh=function(key)
-  assert(key=="Loadout"or key=="Towers","Refresh requires a string key")return promise(true,not config.inventoryFails)
+  assert(key=="Loadout"or key=="Towers","Refresh requires a string key")return promise(true,not config.inventoryFails,config.refreshDelay)
  end,GetLoadout=function()return inventoryLoadout end,GetTowers=function()return owned end,
+ UnequipAll=function()
+  calls.unequip+=1
+  return mutation(not config.unequipRejects,config.unequipDelay,function()
+   if not config.unequipRejects then table.clear(inventoryLoadout)end
+  end)
+ end,
  EquipTower=function(name,key)
   table.insert(calls.equip,{name,key})
-  if config.equipRejects then return promise(false)end
-  for i=1,5 do if not inventoryLoadout[i]then inventoryLoadout[i]={Name=name,Key=key}break end end
-  return promise(true)
+  local rejected=config.equipRejects or config.rejectName==name
+  return mutation(not rejected,config.equipDelay,function()
+   if rejected or config.equipNoop then return end
+   for i=1,(config.slotLimit or 5)do if not inventoryLoadout[i]then inventoryLoadout[i]={Name=name,Key=key}break end end
+  end)
  end}
  local party={GetParty=function()return promise({Success=true,Data=config.party})end,
  UpdateSettings=function(self,s)table.insert(calls.party,{"Update",s})return promise(config.partyRejects and {Success=false,Code="STAGE_LOCKED"}or {Success=true})end,
@@ -126,8 +147,8 @@ local function boot(config)
  local function require(m)
   assert(m,"Missing module")table.insert(calls.modules,m.Path)
   local n=m.Name
-  if n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return {ByName={}}
-  elseif n=="MapData"then return mapData elseif n=="TowerUtils"then return towerUtils elseif n=="ClientSignals"then return matchSignals
+  if n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return config.towerData or {ByName={}}
+  elseif n=="TraitData"then return traitData elseif n=="MapData"then return mapData elseif n=="TowerUtils"then return towerUtils elseif n=="ClientSignals"then return matchSignals
   elseif n=="InventoryClient"then return inventory elseif n=="PartyController"then return party
   elseif n=="StageSelectionUI"then return {Open=function()calls.openStage=true end}end
   assert(config.match,"Lobby required a match module: "..n)return {}
@@ -154,7 +175,10 @@ return {settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=clea
  function api.click(text,event)
   for i=#objects,1,-1 do local o=objects[i]if o.ClassName=="TextButton"and o.Text==text and not o.Destroyed then o[event or "MouseButton1Click"]:Fire()return end end error("Missing button "..text)
  end
- api.calls=calls api.advance=advance api.player=player api.enum=Enum api.objects=objects
+ function api.select(label)
+  for i=#objects,1,-1 do local o=objects[i]if not o.Destroyed and o.Name=="SelectGameplay"and o:GetAttribute("GameplayLabel")==label then o.MouseButton1Click:Fire()return end end error("Missing saved gameplay "..label)
+ end
+ api.calls=calls api.advance=advance api.player=player api.enum=Enum api.objects=objects api.inventory=inventory api.owned=owned
  return api
 end
 local records={C1Normal={label="C1Normal",map="Chapter 1",difficulty="Normal",baseTime=100,steps={{type="Place",towerName="Fuze",towerKey="t_1"}}}}
@@ -162,7 +186,7 @@ local a=boot({settings={fpsCap=15,autoFarmEnabled=true},gameplays=records,owned=
 assert(a.isLobby and not a.calls.mapWait and #a.calls.battle==0 and a.calls.fps[1]==15)
 for _,m in ipairs(a.calls.modules)do assert(not m:find("Entities")and not m:find("System")and not m:find("ClientSignals"))end
 assert(a.find("LobbyGameplayCheck").Text:find("Missing from loadout"))
-a.find("LobbyEquipMissing").Activated:Fire()
+a.find("LobbyEquipBest").Activated:Fire()
 assert(#a.calls.equip==1 and a.calls.equip[1][2]=="t_1")
 assert(a.find("LobbyLoadoutStatus").Text:find("Lv40")and a.find("LobbyLoadoutStatus").Text:find("Celestial"))
 assert(a.find("LobbyGameplayCheck").Text:find("Required unit names"))
@@ -183,7 +207,7 @@ table.insert(passed,"Teleport restores settings/gameplays over old storage with 
 local c=boot({settings={autoFarmEnabled=false,autoRecordNextMatch=true},match=true})
 assert(c.recorder.isRecording,"First-match recording must start before wave 1")c.cleanup(false)
 local d=boot({gameplays=records,owned={Fuze={t_2={},t_3={}}},noQueue=true})
-d.find("LobbyEquipMissing").Activated:Fire()assert(#d.calls.equip==0,"Ambiguous copies must require a choice")
+d.find("LobbyEquipBest").Activated:Fire()assert(#d.calls.equip==1,"Equal copies may use either owned unit")
 d.settings.autoFarmEnabled=true d.player.OnTeleport:Fire(d.enum.TeleportState.Started)assert(#d.calls.queue==0)
 d.player.OnTeleport:Fire(d.enum.TeleportState.Failed)assert(handoff.AetherTD_AF_Handoff=="")
 d.cleanup(true)
@@ -196,7 +220,7 @@ f.click("DISARM AUTO FARM")f.advance(.3)
 local saved=decode(f.player:GetAttribute("AetherTD_AF_Settings"))assert(not saved.autoFarmEnabled)
 f.settings.autoFarmEnabled=true f.cleanup(true)f.advance(1)
 assert(decode(f.player:GetAttribute("AetherTD_AF_Settings")).autoFarmEnabled,"Old autosave must not overwrite reload state")
-table.insert(passed,"Recording on initial match entry, ambiguous copies, missing auto-load, teleport failure, party leadership, failed inventory, disarm and reload persistence")
+table.insert(passed,"Recording on initial match entry, equal owned copies, missing auto-load, teleport failure, party leadership, failed inventory, disarm and reload persistence")
 
 local function payload(role)
  local prefix=({"I","V","S"})[role]
@@ -244,7 +268,80 @@ local q=boot({username="VPlayer"})
 assert(q.gameplays.C1E3Idle_P2 and sharedGlobals.__AetherTD_PendingGameplays==nil,"Standalone pending payload imports once")q.cleanup(false)
 table.insert(passed,"Library integration: actual username ownership, automatic download, purple titles, collision preservation, refresh deduplication, foreign/mixed rejection, account switching, persistence/teleport, P3 empty, offline retention, unload cancellation, pending import")
 
+local function gameplay(label,names)
+ local r={label=label,map="Chapter 1",difficulty="Normal",steps={}}
+ for _,name in ipairs(names)do table.insert(r.steps,{type="Place",towerName=name,towerKey="t_1"})end
+ return r
+end
+local teams={A=gameplay("A",{"Fuze","Orvann","Fuze"}),B=gameplay("B",{"Ganet"})}
+local bestOwned={
+ Fuze={t_1={Trait="Hunter",Lv=40},t_2={Trait="Fantasy",Lv=1},t_3={Trait="Fantasy",Lv=20},t_4={Trait="Crystal",Lv=40}},
+ Orvann={t_1={Trait="Christmas",Lv=40},t_2={Trait="Crystal",Lv=1},t_3={Trait="Crystal",Lv=3}},
+ Ganet={t_1={Trait="Fantasy",Lv=40},t_2={Trait="Crystal",Lv=1}},Other={t_1={Lv=1}},
+}
+local farmData={ByName={Ganet={Stats={[0]={Income=100}}},Jester={Stats={[2]={Income=1500,Damage=31}}}}}
+local fit=boot({gameplays=teams,owned=bestOwned,towerData=farmData,loadout={{Name="Other",Key="t_1"},{Name="Fuze",Key="t_1"}}})
+assert(fit.calls.unequip==0,"Boot must not rebuild an unselected loadout")
+fit.select("A")
+assert(fit.settings.selectedGameplay=="A"and fit.calls.unequip==1 and #fit.calls.equip==2)
+assert(fit.inventory.GetLoadout()[1].Name=="Fuze"and fit.inventory.GetLoadout()[1].Key=="t_3","Stronger traits first, same trait higher level")
+assert(fit.inventory.GetLoadout()[2].Name=="Orvann"and fit.inventory.GetLoadout()[2].Key=="t_3","Crystal farm copy beats higher-level Christmas")
+assert(fit.lobby.status:find("Best owned copies"))
+fit.select("A")assert(fit.calls.unequip==1,"Already selected is rechecked; exact best loadout needs no mutation")
+fit.owned.Fuze.t_5={Trait="Christmas",Lv=0}
+fit.select("A")
+assert(fit.calls.unequip==2 and fit.inventory.GetLoadout()[1].Key=="t_5","Reselect must equip a newly acquired stronger trait even at level zero")
+assert(fit.lobby.isIncomeUnit("Ganet")and fit.lobby.isIncomeUnit("Jester"))
+assert(fit.lobby.copyRank("Fuze",{Trait="Dragon",Lv=0})[3]>fit.lobby.copyRank("Fuze",{Trait="Wish",Lv=40})[3],"Trait index is not power")
+assert(fit.lobby.copyRank("Fuze",{Trait="Speed",Lv=0})[3]>fit.lobby.copyRank("Fuze",{Trait="Crystal",Lv=40})[3],"Combat cooldown beats an irrelevant income trait")
+fit.owned.Fuze={t_6={Trait="Fantasy",Lv=20},t_7={Trait="Fantasy",Lv=20,ArtifactEnabled=true}}
+fit.select("A")assert(fit.inventory.GetLoadout()[1].Key=="t_7","Artifact breaks an equal trait/level tie")
+fit.select("B")
+assert(#fit.inventory.GetLoadout()==1 and fit.inventory.GetLoadout()[1].Name=="Ganet"and fit.inventory.GetLoadout()[1].Key=="t_2")
+assert(fit.calls.maxMutations==1 and #fit.calls.battle==0)fit.cleanup(false)
+local missingFit=boot({gameplays={Missing=gameplay("Missing",{"Fuze","Absent"})},owned=bestOwned,loadout={{Name="Other",Key="t_1"}}})
+missingFit.select("Missing")
+assert(missingFit.calls.unequip==0 and #missingFit.calls.equip==0 and missingFit.inventory.GetLoadout()[1].Name=="Other")
+assert(missingFit.lobby.status:find("Absent"))missingFit.cleanup(false)
+local overflow=boot({gameplays={TooMany=gameplay("TooMany",{"A","B","C","D","E","F"})},owned=bestOwned,loadout={{Name="Other",Key="t_1"}}})
+overflow.select("TooMany")assert(overflow.calls.unequip==0 and #overflow.calls.equip==0)overflow.cleanup(false)
+local rejected=boot({gameplays=teams,owned=bestOwned,loadout={{Name="Other",Key="t_1"}},rejectName="Orvann"})
+rejected.select("A")
+assert(rejected.inventory.GetLoadout()[1].Name=="Other"and #rejected.inventory.GetLoadout()==1)
+assert(rejected.lobby.status:find("Previous loadout restored"))rejected.cleanup(false)
+local clearRejected=boot({gameplays=teams,owned=bestOwned,loadout={{Name="Other",Key="t_1"}},unequipRejects=true})
+clearRejected.select("A")assert(clearRejected.calls.unequip==1 and #clearRejected.calls.equip==0 and clearRejected.inventory.GetLoadout()[1].Name=="Other")clearRejected.cleanup(false)
+local noop=boot({gameplays=teams,owned=bestOwned,loadout={{Name="Other",Key="t_1"}},equipNoop=true})
+noop.select("A")assert(noop.lobby.status:find("Check your loadout"),"Success without expected units must fail verification")noop.cleanup(false)
+local function settle(api)
+ for _=1,30 do api.advance(.5)end
+ assert(not api.lobby.loadoutWorker and api.calls.activeMutations==0)
+end
+local rapid=boot({gameplays=teams,owned=bestOwned,towerData=farmData,loadout={{Name="Other",Key="t_1"}},unequipDelay=.2,equipDelay=.2})
+rapid.select("A")assert(rapid.calls.unequip==1 and rapid.calls.activeMutations==1)
+rapid.select("B")settle(rapid)
+assert(#rapid.inventory.GetLoadout()==1 and rapid.inventory.GetLoadout()[1].Name=="Ganet"and rapid.inventory.GetLoadout()[1].Key=="t_2")
+for _,call in ipairs(rapid.calls.equip)do assert(call[1]=="Ganet","Superseded work must not equip old-plan units")end
+assert(rapid.calls.maxMutations==1)rapid.cleanup(false)
+local midEquip=boot({gameplays=teams,owned=bestOwned,towerData=farmData,loadout={{Name="Other",Key="t_1"}},equipDelay=.2})
+midEquip.select("A")assert(#midEquip.calls.equip==1 and midEquip.calls.equip[1][1]=="Fuze")
+midEquip.select("B")settle(midEquip)
+assert(#midEquip.inventory.GetLoadout()==1 and midEquip.inventory.GetLoadout()[1].Name=="Ganet")
+for _,call in ipairs(midEquip.calls.equip)do assert(call[1]~="Orvann","Do not continue an old plan after its in-flight request returns")end
+assert(midEquip.calls.maxMutations==1)midEquip.cleanup(false)
+local queued=boot({gameplays=teams,owned=bestOwned,towerData=farmData,refreshDelay=.1})
+queued.select("A")queued.select("B")settle(queued)
+assert(#queued.inventory.GetLoadout()==1 and queued.inventory.GetLoadout()[1].Name=="Ganet")queued.cleanup(false)
+local closing=boot({gameplays=teams,owned=bestOwned,loadout={{Name="Other",Key="t_1"}},unequipDelay=.2})
+closing.select("A")closing.cleanup(false)settle(closing)
+assert(#closing.calls.equip==0,"Closing must stop further equip requests")
+local teleporting=boot({gameplays=teams,owned=bestOwned,loadout={{Name="Other",Key="t_1"}},unequipDelay=.2})
+teleporting.select("A")teleporting.player.OnTeleport:Fire(teleporting.enum.TeleportState.Started)settle(teleporting)
+assert(#teleporting.calls.equip==0,"Teleport must cancel pending loadout work")teleporting.cleanup(false)
+local inMatch=boot({match=true,gameplays=teams,owned=bestOwned})
+inMatch.select("A")assert(inMatch.calls.unequip==0 and #inMatch.calls.equip==0,"Match Select must not change lobby loadouts")inMatch.cleanup(false)
+table.insert(passed,"Best loadout: repeated Select, new copies, trait-before-level ranking, farm Crystal, artifact ties, exact verification, missing/oversized preflight, rollback, server rejection, latest selection during sync/clear/equip, serialized RPCs, unload/teleport cancellation, match isolation")
 return table.concat(passed,"\n")
 `;
-try {console.log(...await vm.loadstring(harness.replace('__SOURCE__',source),'lobby-regression',true)());}
+try {console.log(...await vm.loadstring(harness.replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
 finally{vm.destroy();}
