@@ -3,6 +3,8 @@
     Designed for AetherTowerDefense.rbxlx (Roblox Studio / Client)
 
     Features:
+    - Detects the lobby automatically: stage planning, loadout preflight, saved gameplay selection and arming
+    - Shares configuration across lobby/matches with a one-shot teleport snapshot and optional auto-loader
     - Compact mobile-friendly multi-tab native Roblox UI (Farm, Record, Saved, Config)
     - Speed-independent Macro Recording & Playback via TimeService:Now() (1x normalized clock)
     - Exact ordered execution (Place, Upgrade, Target Mode, Sell, Active Skills) with cash & validation waits
@@ -23,6 +25,7 @@ local StarterPlayer = game:GetService("StarterPlayer")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 
 local VirtualUser = nil
 pcall(function()
@@ -46,7 +49,7 @@ if existingGui then
 end
 
 if _G.__AetherTD_AutoFarmCleanup then
-	pcall(_G.__AetherTD_AutoFarmCleanup)
+	pcall(_G.__AetherTD_AutoFarmCleanup, true)
 	_G.__AetherTD_AutoFarmCleanup = nil
 end
 
@@ -54,7 +57,16 @@ end
 -- 1. GAME SERVICE & MODULE BINDINGS
 -- ════════════════════════════════════════════════════════════════════
 
-local MapFolder = workspace:WaitForChild("Map", 60)
+-- The lobby ships Controllers/PartyController instead of the match's System services.
+-- Detect from replicated modules, never from a missing/loading Map or a hard-coded place ID.
+if not game:IsLoaded() then game.Loaded:Wait() end
+local Shared = ReplicatedStorage:WaitForChild("Shared", 20)
+if not Shared then return end
+local IsLobby = Shared:FindFirstChild("Controllers") ~= nil
+	and Shared.Controllers:FindFirstChild("PartyController") ~= nil
+	and not (Shared:FindFirstChild("Services") and Shared.Services:FindFirstChild("System"))
+local Lobby = { busy = false, inventoryReady = false, loadout = {}, owned = {}, status = "Sync loadout to check your setup." }
+local MapFolder = if IsLobby then nil else workspace:WaitForChild("Map", 60)
 if MapFolder then
 	local deadline = os.clock() + 60
 	while (MapFolder:GetAttribute("MapReady") ~= true or MapFolder:GetAttribute("GameplayReady") ~= true) and os.clock() < deadline do
@@ -63,7 +75,7 @@ if MapFolder then
 end
 
 local ServiceRegistry = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Modules"):WaitForChild("Core"):WaitForChild("ServiceRegistry"))
-do
+if not IsLobby then
 	local deadline = os.clock() + 30
 	while not ServiceRegistry._isStarted and os.clock() < deadline do
 		task.wait(0.1)
@@ -77,23 +89,23 @@ local function safeGetService(name: string): any
 	return if ok then svc else nil
 end
 
-local TowerClient = safeGetService("TowerClient") or require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient)
-local EnemyClient = safeGetService("EnemyClient") or require(ReplicatedStorage.Shared.Services.Entities.EnemyService.EnemyClient)
-local TimeService = safeGetService("TimeService") or require(ReplicatedStorage.Shared.Services.System.TimeService)
-local EconomyService = safeGetService("EconomyService") or require(ReplicatedStorage.Shared.Services.System.EconomyService)
-local GameClient = safeGetService("GameClient") or require(ReplicatedStorage.Shared.Services.System.GameClient)
+local TowerClient = if IsLobby then nil else safeGetService("TowerClient") or require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient)
+local EnemyClient = if IsLobby then nil else safeGetService("EnemyClient") or require(ReplicatedStorage.Shared.Services.Entities.EnemyService.EnemyClient)
+local TimeService = if IsLobby then nil else safeGetService("TimeService") or require(ReplicatedStorage.Shared.Services.System.TimeService)
+local EconomyService = if IsLobby then nil else safeGetService("EconomyService") or require(ReplicatedStorage.Shared.Services.System.EconomyService)
+local GameClient = if IsLobby then nil else safeGetService("GameClient") or require(ReplicatedStorage.Shared.Services.System.GameClient)
 
 local Net = require(ReplicatedStorage.Shared.Net)
-local ClientSignals = require(StarterPlayer.StarterPlayerScripts.Client.ClientSignals)
+local ClientSignals = if IsLobby then nil else require(StarterPlayer.StarterPlayerScripts.Client.ClientSignals)
 local TowerData = require(ReplicatedStorage.Settings.Data.TowerData)
 local MapData = require(ReplicatedStorage.Settings.Data.MapData)
 local TowerUtils = require(ReplicatedStorage.Shared.Modules.Utils.TowerUtils)
-local TowerAssets = require(ReplicatedStorage.Shared.Modules.Utils.TowerAssets)
-local PlaceValidator = require(ReplicatedStorage.Shared.Services.Entities.TowerService.Utils.PlaceValidator)
-local TowerSkills = require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient.TowerSkills)
-local GamePassBenefits = require(ReplicatedStorage.Shared.Modules.Core.GamePassBenefits)
-local TowerStatCalculator = require(ReplicatedStorage.Shared.Modules.Core.Tower.TowerStatCalculator)
-local GetPath = require(ReplicatedStorage.Shared.Modules.Core.GetPath)
+local TowerAssets = if IsLobby then nil else require(ReplicatedStorage.Shared.Modules.Utils.TowerAssets)
+local PlaceValidator = if IsLobby then nil else require(ReplicatedStorage.Shared.Services.Entities.TowerService.Utils.PlaceValidator)
+local TowerSkills = if IsLobby then nil else require(ReplicatedStorage.Shared.Services.Entities.TowerService.TowerClient.TowerSkills)
+local GamePassBenefits = if IsLobby then nil else require(ReplicatedStorage.Shared.Modules.Core.GamePassBenefits)
+local TowerStatCalculator = if IsLobby then nil else require(ReplicatedStorage.Shared.Modules.Core.Tower.TowerStatCalculator)
+local GetPath = if IsLobby then nil else require(ReplicatedStorage.Shared.Modules.Core.GetPath)
 
 -- ════════════════════════════════════════════════════════════════════
 -- 2. OPTIONAL CLIENT CAPABILITIES & AUTOSAVE STORAGE
@@ -117,6 +129,8 @@ local fnSetFpsCap = if type(_env.setfpscap) == "function"
 	elseif type(_env.set_fps_cap) == "function" then _env.set_fps_cap
 	else nil
 local sharedStore = if type(_env.shared) == "table" then _env.shared else nil
+Lobby.queueLoader = _env.queue_on_teleport or _env.queueonteleport
+	or (if type(_env.syn) == "table" then _env.syn.queue_on_teleport else nil)
 
 local hasFileIO = fnWritefile ~= nil and fnReadfile ~= nil and fnIsfile ~= nil
 
@@ -196,6 +210,9 @@ end
 -- ════════════════════════════════════════════════════════════════════
 
 local DEFAULT_SETTINGS = {
+	lobbyMap = "Chapter 1",
+	lobbyDifficulty = "Normal",
+	autoLoadOnTeleport = true,
 	autoSave = true,
 	autoFarmEnabled = false,
 	asapPlayback = false,
@@ -252,15 +269,41 @@ local function loadAllSaved()
 	if type(savedGameplays) == "table" then
 		Gameplays = savedGameplays
 	end
+
+	-- One-shot handoff takes precedence over older files, including when AutoSave is off.
+	-- Clear the envelope after reading so rerunning in this place cannot restore stale settings.
+	pcall(function()
+		local raw = TeleportService:GetTeleportSetting("AetherTD_AF_Handoff")
+		if type(raw) ~= "string" or raw == "" then return end
+		TeleportService:SetTeleportSetting("AetherTD_AF_Handoff", "")
+		local data = HttpService:JSONDecode(raw)
+		if type(data) ~= "table" or data.version ~= 1 then return end
+		if type(data.settings) == "table" then
+			for k, v in pairs(DEFAULT_SETTINGS) do
+				if typeof(data.settings[k]) == typeof(v) then Settings[k] = data.settings[k] end
+			end
+		end
+		if type(data.gameplays) == "table" then
+			for k, v in pairs(data.gameplays) do
+				if type(k) == "string" and type(v) == "table" and type(v.steps) == "table" then Gameplays[k] = v end
+			end
+		end
+	end)
 end
 
 loadAllSaved()
 
+
 local savePendingSettings = false
 local savePendingGameplays = false
+local storageActive = true
 local lastSaveLabel = if hasFileIO then "File" else "Session"
 
 local function persistSettings(force: boolean?)
+	if force then
+		saveRawData(SETTINGS_FILE, ATTR_SETTINGS, Settings)
+		return
+	end
 	if not Settings.autoSave and not force then
 		return
 	end
@@ -270,11 +313,15 @@ local function persistSettings(force: boolean?)
 	savePendingSettings = true
 	task.delay(if force then 0 else 0.25, function()
 		savePendingSettings = false
-		saveRawData(SETTINGS_FILE, ATTR_SETTINGS, Settings)
+		if storageActive then saveRawData(SETTINGS_FILE, ATTR_SETTINGS, Settings) end
 	end)
 end
 
 local function persistGameplays(force: boolean?)
+	if force then
+		saveRawData(GAMEPLAYS_FILE, ATTR_GAMEPLAYS, Gameplays)
+		return
+	end
 	if not Settings.autoSave and not force then
 		return
 	end
@@ -284,7 +331,7 @@ local function persistGameplays(force: boolean?)
 	savePendingGameplays = true
 	task.delay(if force then 0 else 0.25, function()
 		savePendingGameplays = false
-		saveRawData(GAMEPLAYS_FILE, ATTR_GAMEPLAYS, Gameplays)
+		if storageActive then saveRawData(GAMEPLAYS_FILE, ATTR_GAMEPLAYS, Gameplays) end
 	end)
 end
 
@@ -305,6 +352,7 @@ end
 -- ════════════════════════════════════════════════════════════════════
 
 local function getCurrentMapAndDifficulty(): (string, string)
+	if IsLobby then return Settings.lobbyMap, Settings.lobbyDifficulty end
 	local mapName = ReplicatedStorage:GetAttribute("SelectedMap")
 	if type(mapName) ~= "string" or mapName == "" then
 		mapName = if MapFolder then MapFolder:GetAttribute("SelectedMap") else nil
@@ -390,6 +438,7 @@ local function getCash(): number
 end
 
 local function fetchLoadoutAndOwned(): ({ [string]: any }, { [string]: any })
+	if IsLobby then return Lobby.loadout, Lobby.owned end
 	local loadout = {}
 	local owned = {}
 
@@ -635,6 +684,40 @@ local function notify(msg: string, color: Color3?)
 	end
 end
 
+function Lobby.captureHandoff(): boolean
+	-- Synchronous: a deferred autosave may never run once teleporting starts.
+	persistSettings(true)
+	persistGameplays(true)
+	return pcall(function()
+		TeleportService:SetTeleportSetting("AetherTD_AF_Handoff", HttpService:JSONEncode({
+			version = 1, settings = Settings, gameplays = Gameplays,
+		}))
+	end)
+end
+
+table.insert(Connections, LocalPlayer.OnTeleport:Connect(function(state)
+	if state == Enum.TeleportState.Failed then
+		pcall(function() TeleportService:SetTeleportSetting("AetherTD_AF_Handoff", "") end)
+		return
+	end
+	if state ~= Enum.TeleportState.Started then return end
+	local transferred = Lobby.captureHandoff()
+	if Settings.autoLoadOnTeleport and type(Lobby.queueLoader) == "function" and not Lobby.loaderQueued then
+		local ok = pcall(Lobby.queueLoader, [[
+if not game:IsLoaded() then game.Loaded:Wait() end
+local run, err = loadstring(game:HttpGet("https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/AetherTD_AutoFarm.lua"), "AetherTD_AutoFarm.lua")
+if run then run() else warn(err) end
+]])
+		Lobby.loaderQueued = ok
+		if not ok then notify("Auto-load failed. Run the loader again after joining.", THEME.Warn) end
+	elseif Settings.autoLoadOnTeleport and type(Lobby.queueLoader) ~= "function" then
+		notify("Setup saved. Run the loader again after joining (auto-load unavailable).", THEME.Warn)
+	end
+	if not transferred and not hasFileIO then
+		notify("Teleport handoff unavailable. Export a JSON backup before leaving.", THEME.Warn)
+	end
+end))
+
 local function getRelativeClock(): number
 	if MatchState.wave <= 0 then
 		return 0
@@ -664,6 +747,7 @@ local function makeUniqueLabel(baseLabel: string): string
 end
 
 local function startRecording()
+	if IsLobby then return end
 	local mapName, diff = getCurrentMapAndDifficulty()
 	Recorder.isRecording = true
 	Recorder.isPaused = false
@@ -1372,6 +1456,7 @@ local function executeReplayStep(step: any, idx: number, total: number): boolean
 end
 
 local function startPlayback()
+	if IsLobby then return end
 	if PlayerRuntime.running then
 		return
 	end
@@ -1569,6 +1654,7 @@ end
 -- ════════════════════════════════════════════════════════════════════
 
 local function applyPreferredSpeed()
+	if IsLobby then return end
 	local targetSpeed = Settings.autoSpeed
 	if not targetSpeed or targetSpeed <= 0 then
 		return
@@ -1587,11 +1673,12 @@ local function applyPreferredSpeed()
 end
 
 local function tryAutoReady()
+	if IsLobby then return end
 	if not Settings.autoFarmEnabled or not Settings.autoReady then
 		return
 	end
 	task.delay(math.max(0.1, Settings.readyDelay), function()
-		if Settings.autoFarmEnabled and Settings.autoReady and MatchState.wave <= 0 and not MatchState.gameOver then
+		if alive and Settings.autoFarmEnabled and Settings.autoReady and MatchState.wave <= 0 and not MatchState.gameOver then
 			local resultVisible = findResultScreenState()
 			if not resultVisible then
 				pcall(function()
@@ -2800,6 +2887,7 @@ local function scanUnrecordedTowers()
 	end
 end
 
+if not IsLobby then
 table.insert(Connections, ClientSignals.TowerCountChanged:Connect(function(_towerName, _count)
 	if not Recorder.isRecording then
 		return
@@ -2953,6 +3041,8 @@ table.insert(Connections, ClientSignals.Restarted:Connect(function()
 	end
 end))
 
+end -- Match signals are absent in the lobby.
+
 -- Periodic loop: Auto Skills + Anti-AFK + ResultUI safety detector + live UI refresh
 table.insert(Connections, LocalPlayer.Idled:Connect(function()
 	if not Settings.antiAfk then
@@ -2967,7 +3057,7 @@ table.insert(Connections, LocalPlayer.Idled:Connect(function()
 end))
 
 -- Fast 0.1s boss range-exit monitor so fast 2x/3x bosses are caught immediately
-task.spawn(function()
+if not IsLobby then task.spawn(function()
 	while alive do
 		task.wait(0.1)
 		if not alive then
@@ -2977,7 +3067,7 @@ task.spawn(function()
 			monitorBossEndPath()
 		end
 	end
-end)
+end) end
 
 task.spawn(function()
 	local lastAntiAfkAt = os.clock()
@@ -2989,7 +3079,7 @@ task.spawn(function()
 
 		-- Fallback check: if ResultUI is open on screen and Auto Farm is ON, ensure Auto Replay triggers
 		pcall(function()
-			if Settings.autoFarmEnabled and not MatchState.gameOver then
+			if not IsLobby and Settings.autoFarmEnabled and not MatchState.gameOver then
 				local resultOpen, outcomeWin = findResultScreenState()
 				if resultOpen then
 					handleMatchEnded(if outcomeWin ~= nil then outcomeWin else true, nil)
@@ -3028,10 +3118,10 @@ task.spawn(function()
 			end
 		end)
 
-		monitorBossEndPath()
+		if not IsLobby then monitorBossEndPath() end
 
 		pcall(function()
-			if (Recorder.isRecording or PlayerRuntime.running) and UIHooks.refreshStatus then
+			if (IsLobby or Recorder.isRecording or PlayerRuntime.running) and UIHooks.refreshStatus then
 				UIHooks.refreshStatus()
 			end
 			if activeTabName == "Boss" and UIHooks.refreshBoss then
@@ -3196,7 +3286,7 @@ Header.BackgroundColor3 = THEME.Panel
 Header.BorderSizePixel = 0
 Header.Parent = MainFrame
 
-local HeaderTitle = makeLabel(Header, "Aether AF v2.6", 13, THEME.FontBold, THEME.Text)
+local HeaderTitle = makeLabel(Header, if IsLobby then "Aether AF v2.7 • Lobby" else "Aether AF v2.7", 13, THEME.FontBold, THEME.Text)
 HeaderTitle.Position = UDim2.fromOffset(10, 2)
 HeaderTitle.Size = UDim2.new(1, -74, 0, 16)
 
@@ -3280,8 +3370,13 @@ local function currentSelection()
 end
 _G.__AetherTD_Selection = currentSelection
 
-local function cleanupAll()
+local function cleanupAll(preserveSettings: boolean?)
 	alive = false
+	-- Preserve the armed state when reloading the script; stop only this runtime.
+	if preserveSettings ~= true then Settings.autoFarmEnabled = false end
+	persistSettings(true)
+	persistGameplays(true)
+	storageActive = false
 	if _G.__AetherTD_Selection == currentSelection then _G.__AetherTD_Selection = nil end
 	if recordedUseSkill and TowerSkills.UseSkill == recordedUseSkill then
 		TowerSkills.UseSkill = originalUseSkill
@@ -3311,7 +3406,7 @@ local function cleanupAll()
 end
 _G.__AetherTD_AutoFarmCleanup = cleanupAll
 
-CloseBtn.MouseButton1Click:Connect(cleanupAll)
+CloseBtn.MouseButton1Click:Connect(function() cleanupAll(false) end)
 
 -- Compact Tab Bar (26px)
 local TabBar = Instance.new("Frame")
@@ -3359,7 +3454,7 @@ local function selectTab(name: string)
 end
 
 local TAB_DEFS = {
-	{ id = "Farm", title = "Farm", order = 1 },
+	{ id = "Farm", title = if IsLobby then "Lobby" else "Farm", order = 1 },
 	{ id = "Recorder", title = "Record", order = 2 },
 	{ id = "Boss", title = "Boss", order = 3 },
 	{ id = "Gameplays", title = "Saved", order = 4 },
@@ -3395,6 +3490,10 @@ for _, def in ipairs(TAB_DEFS) do
 	list.Parent = page
 
 	TabPages[def.id] = page
+end
+
+if IsLobby then
+	TabButtons.Recorder.Text = "Plan"
 end
 
 -- Reusable Compact UI Helpers
@@ -3573,14 +3672,18 @@ local FarmPauseBtn = makeButton(FarmBtnRow, "PAUSE", THEME.Card, THEME.Text)
 FarmPauseBtn.Size = UDim2.new(0.32, -3, 1, 0)
 FarmPauseBtn.Position = UDim2.new(0.68, 3, 0, 0)
 addStroke(FarmPauseBtn, THEME.Stroke, 1)
+if IsLobby then
+	FarmPauseBtn.Visible = false
+	FarmStartBtn.Size = UDim2.fromScale(1, 1)
+end
 
 local function syncFarmButtons()
 	if Settings.autoFarmEnabled then
-		FarmStartBtn.Text = "STOP AUTO FARM"
+		FarmStartBtn.Text = if IsLobby then "DISARM AUTO FARM" else "STOP AUTO FARM"
 		FarmStartBtn.BackgroundColor3 = THEME.Danger
 		FarmStartBtn.TextColor3 = Color3.new(1, 1, 1)
 	else
-		FarmStartBtn.Text = "START AUTO FARM"
+		FarmStartBtn.Text = if IsLobby then "ARM FOR NEXT MATCH" else "START AUTO FARM"
 		FarmStartBtn.BackgroundColor3 = THEME.Good
 		FarmStartBtn.TextColor3 = Color3.fromRGB(14, 24, 18)
 	end
@@ -3589,6 +3692,10 @@ local function syncFarmButtons()
 end
 
 local function activateAutoFarmOnStart()
+	if IsLobby then
+		notify("Armed for the next match. Join using the game's stage menu.", THEME.Good)
+		return
+	end
 	local resultOpen, outcomeWin = findResultScreenState()
 	if resultOpen or MatchState.gameOver then
 		local resolvedWin = if outcomeWin ~= nil then outcomeWin else MatchState.lastOutcomeWin
@@ -3657,7 +3764,258 @@ createToggleRow(FarmAutoCard, "ASAP Playback", "asapPlayback", 8)
 -- TAB 2: RECORD
 -- ────────────────────────────────────────────────────────────────────
 
-do
+if IsLobby then
+	-- Keep all lobby-only dependencies lazy: the UI and FPS control work even if
+	-- inventory/party initialization or a server request fails.
+	function Lobby.controller(name: string): any
+		local svc = safeGetService(name)
+		return svc or require(Shared.Controllers:FindFirstChild(name))
+	end
+	function Lobby.run(action: () -> ())
+		if Lobby.busy then notify("A lobby request is already running.", THEME.Warn) return end
+		Lobby.busy = true
+		task.spawn(function()
+			local ok, err = pcall(action)
+			Lobby.busy = false
+			if not alive then return end
+			if not ok then
+				Lobby.status = "Request failed. Sync and try again."
+				warn("[Aether AF Lobby] " .. tostring(err))
+				notify(tostring(err):sub(1, 140), THEME.Warn)
+			end
+			if UIHooks.refreshStatus then UIHooks.refreshStatus() end
+		end)
+	end
+	function Lobby.sync()
+		Lobby.inventoryReady = false
+		local inventory = Lobby.controller("InventoryClient")
+		local ok, err = inventory.Refresh("Loadout"):await()
+		if not alive then return end
+		assert(ok, tostring(err))
+		ok, err = inventory.Refresh("Towers"):await()
+		if not alive then return end
+		assert(ok, tostring(err))
+		Lobby.loadout = inventory.GetLoadout()
+		Lobby.owned = inventory.GetTowers()
+		Lobby.inventoryReady = true
+		Lobby.status = "Loadout synced. Traits and artifacts come from your owned units."
+		refreshLoadoutCache()
+	end
+	function Lobby.requirements(): { string }
+		local names, seen = {}, {}
+		local rec = getActiveGameplayRecord()
+		if rec and type(rec.steps) == "table" then
+			for _, step in ipairs(rec.steps) do
+				if step.type == "Place" and type(step.towerName) == "string" and not seen[step.towerName] then
+					seen[step.towerName] = true
+					table.insert(names, step.towerName)
+				end
+			end
+		end
+		table.sort(names)
+		return names
+	end
+	function Lobby.equipped(): { [string]: boolean }
+		local names = {}
+		for _, entry in pairs(Lobby.loadout) do
+			if type(entry) == "table" then names[entry.Name or entry.towerName or ""] = true end
+		end
+		return names
+	end
+	function Lobby.normalizeStage()
+		if not MapData[Settings.lobbyMap] then Settings.lobbyMap = "Chapter 1" end
+		local info = MapData[Settings.lobbyMap]
+		if info and not table.find(info.Difficulties or {}, Settings.lobbyDifficulty) then
+			Settings.lobbyDifficulty = info.Difficulties[1] or "Normal"
+		end
+	end
+	Lobby.normalizeStage()
+
+	local stageCard = createSectionCard(FarmPage, "NEXT MATCH", 0)
+	local mapBtn = makeButton(stageCard, "", THEME.Card, THEME.Text)
+	mapBtn.Name = "LobbyMap"
+	mapBtn.Size = UDim2.new(1, 0, 0, 28)
+	mapBtn.LayoutOrder = 1
+	local diffBtn = makeButton(stageCard, "", THEME.Card, THEME.Accent)
+	diffBtn.Name = "LobbyDifficulty"
+	diffBtn.Size = UDim2.new(1, 0, 0, 26)
+	diffBtn.LayoutOrder = 2
+	local maps = {}
+	for name, info in pairs(MapData) do
+		if type(info) == "table" and type(info.Difficulties) == "table" and #info.Difficulties > 0 then table.insert(maps, name) end
+	end
+	table.sort(maps, function(a, b)
+		local ia, ib = MapData[a], MapData[b]
+		if ia.Mode ~= ib.Mode then return tostring(ia.Mode) < tostring(ib.Mode) end
+		if ia.LayoutOrder ~= ib.LayoutOrder then return (ia.LayoutOrder or 0) < (ib.LayoutOrder or 0) end
+		return a < b
+	end)
+	mapBtn.Activated:Connect(function()
+		Settings.lobbyMap = maps[(table.find(maps, Settings.lobbyMap) or 0) % math.max(1, #maps) + 1] or Settings.lobbyMap
+		Lobby.normalizeStage()
+		persistSettings()
+		UIHooks.refreshStatus()
+	end)
+	diffBtn.Activated:Connect(function()
+		local difficulties = MapData[Settings.lobbyMap].Difficulties
+		Settings.lobbyDifficulty = difficulties[(table.find(difficulties, Settings.lobbyDifficulty) or 0) % #difficulties + 1]
+		persistSettings()
+		UIHooks.refreshStatus()
+	end)
+	local prepare = makeButton(stageCard, "APPLY STAGE & OPEN PLAY MENU", THEME.AccentSoft, THEME.Text)
+	prepare.Name = "LobbyPrepareStage"
+	prepare.Size = UDim2.new(1, 0, 0, 28)
+	prepare.LayoutOrder = 3
+	prepare.Activated:Connect(function()
+		Lobby.run(function()
+			Lobby.normalizeStage()
+			local selection = { Map = Settings.lobbyMap, Difficulty = Settings.lobbyDifficulty }
+			local partyController = Lobby.controller("PartyController")
+			local ok, response = partyController:GetParty():await()
+			if not alive then return end
+			assert(ok and type(response) == "table" and response.Success, "Could not sync party. Try again.")
+			local party = response.Data
+			if party then
+				assert(party.LeaderUserId == LocalPlayer.UserId, "Only the party leader can change the stage.")
+				assert(party.State == "Open", "Party is busy. Finish or cancel the current queue first.")
+				ok, response = partyController:UpdateSettings(selection):await()
+			else
+				ok, response = partyController:CreateParty(selection):await()
+			end
+			if not alive then return end
+			assert(ok and type(response) == "table" and response.Success, "Stage rejected: " .. tostring(if type(response) == "table" then response.Code else response))
+			persistSettings(true)
+			persistGameplays(true)
+			require(ReplicatedStorage.UI.Views.StageSelectionUI).Open()
+			Lobby.status = "Stage prepared. Press Play in the game menu when ready."
+		end)
+	end)
+	local note = makeLabel(stageCard, "Select a saved gameplay or cycle the stage above. Arming waits for a match; Play stays in the game's menu.", 10, THEME.FontReg, THEME.SubText)
+	note.Size = UDim2.new(1, 0, 0, 34)
+	note.TextWrapped = true
+	note.LayoutOrder = 4
+
+	local planCard = createSectionCard(TabPages.Recorder, "NEXT MATCH PLAN", 1)
+	createToggleRow(planCard, "Record Next Match (Farm must be OFF)", "autoRecordNextMatch", 1)
+	createToggleRow(planCard, "Overwrite Existing Stage", "overwriteExistingLabel", 2)
+	createToggleRow(planCard, "Reload Script After Teleport", "autoLoadOnTeleport", 3)
+	local handoff = makeLabel(planCard, if type(Lobby.queueLoader) == "function"
+		then "Auto-load available. Settings and gameplays transfer when teleport begins."
+		else "Auto-load unavailable here. Run the same loader after joining; settings transfer within this experience.", 10, THEME.FontReg, THEME.SubText)
+	handoff.Size = UDim2.new(1, 0, 0, 36)
+	handoff.TextWrapped = true
+	handoff.LayoutOrder = 4
+	local save = makeButton(planCard, "SAVE SETUP NOW", THEME.AccentSoft, THEME.Text)
+	save.Name = "LobbySaveSetup"
+	save.Size = UDim2.new(1, 0, 0, 27)
+	save.LayoutOrder = 5
+	save.Activated:Connect(function()
+		persistSettings(true)
+		persistGameplays(true)
+		notify(if hasFileIO then "Setup saved to files." else "Setup saved for this session; teleport handoff is automatic.", THEME.Accent)
+	end)
+
+	local loadoutCard = createSectionCard(TabPages.Recorder, "LOADOUT & GAMEPLAY CHECK", 2)
+	local loadoutLabel = makeLabel(loadoutCard, "", 10, THEME.FontReg, THEME.Text)
+	loadoutLabel.Name = "LobbyLoadoutStatus"
+	loadoutLabel.Size = UDim2.new(1, 0, 0, 0)
+	loadoutLabel.AutomaticSize = Enum.AutomaticSize.Y
+	loadoutLabel.TextWrapped = true
+	loadoutLabel.LayoutOrder = 1
+	local checkLabel = makeLabel(loadoutCard, "", 10, THEME.FontMed, THEME.Warn)
+	checkLabel.Name = "LobbyGameplayCheck"
+	checkLabel.Size = UDim2.new(1, 0, 0, 0)
+	checkLabel.AutomaticSize = Enum.AutomaticSize.Y
+	checkLabel.TextWrapped = true
+	checkLabel.LayoutOrder = 2
+	local sync = makeButton(loadoutCard, "SYNC LOADOUT", THEME.Card, THEME.Text)
+	sync.Name = "LobbySyncLoadout"
+	sync.Size = UDim2.new(1, 0, 0, 27)
+	sync.LayoutOrder = 3
+	sync.Activated:Connect(function() Lobby.run(Lobby.sync) end)
+	local equip = makeButton(loadoutCard, "EQUIP MISSING GAMEPLAY UNITS", THEME.Card, THEME.Accent)
+	equip.Name = "LobbyEquipMissing"
+	equip.Size = UDim2.new(1, 0, 0, 27)
+	equip.LayoutOrder = 4
+	equip.Activated:Connect(function()
+		Lobby.run(function()
+			Lobby.sync()
+			if not alive then return end
+			local inventory = Lobby.controller("InventoryClient")
+			local equipped = Lobby.equipped()
+			for _, name in ipairs(Lobby.requirements()) do
+				if not alive then return end
+				if equipped[name] then continue end
+				-- Prefer the recorded copy. Otherwise leave the choice of traits/level
+				-- to the player if several copies are owned; never silently pick one.
+				local preferred, keys = nil, {}
+				local rec = getActiveGameplayRecord()
+				for _, step in ipairs(rec.steps) do
+					if step.type == "Place" and step.towerName == name then preferred = TowerUtils.NormalizeKey(step.towerKey) break end
+				end
+				for rawKey in pairs(Lobby.owned[name] or {}) do
+					local key = TowerUtils.NormalizeKey(rawKey)
+					if key and not table.find(keys, key) then table.insert(keys, key) end
+				end
+				local key = if preferred and table.find(keys, preferred) then preferred else (if #keys == 1 then keys[1] else nil)
+				assert(key, if #keys == 0 then ("You do not own " .. name) else ("Choose a copy of " .. name .. " in the game's Units menu."))
+				local count = 0
+				for _ in pairs(Lobby.loadout) do count += 1 end
+				assert(count < 5, "Loadout is full. Free a slot in the game's Units menu, then sync.")
+				local ok, result = inventory.EquipTower(name, key):await()
+				if not alive then return end
+				assert(ok and result ~= false, "Could not equip " .. name .. ". Check slot unlocks in the Units menu.")
+				Lobby.sync()
+				equipped = Lobby.equipped()
+				assert(equipped[name], "Server did not equip " .. name .. ". Sync and try again.")
+			end
+			Lobby.status = "Required unit names equipped. Check traits, levels and artifacts below."
+		end)
+	end)
+	local units = makeButton(loadoutCard, "OPEN GAME'S UNITS MENU", THEME.Card, THEME.Text)
+	units.Name = "LobbyOpenUnits"
+	units.Size = UDim2.new(1, 0, 0, 27)
+	units.LayoutOrder = 5
+	units.Activated:Connect(function()
+		Lobby.run(function()
+			assert(Lobby.controller("UIController"):Open("Towers"), "Units menu is unavailable. Close any other exclusive menu first.")
+		end)
+	end)
+	local status = makeLabel(loadoutCard, "", 10, THEME.FontReg, THEME.SubText)
+	status.Size = UDim2.new(1, 0, 0, 0)
+	status.AutomaticSize = Enum.AutomaticSize.Y
+	status.TextWrapped = true
+	status.LayoutOrder = 6
+	Lobby.refresh = function()
+		Lobby.normalizeStage()
+		mapBtn.Text = "Stage: " .. Settings.lobbyMap .. "  >"
+		diffBtn.Text = "Difficulty: " .. Settings.lobbyDifficulty .. "  >"
+		local lines = {}
+		for slot = 1, 5 do
+			local entry = Lobby.loadout[tostring(slot)] or Lobby.loadout[slot]
+			if type(entry) ~= "table" then table.insert(lines, ("%d. Empty / locked"):format(slot)) continue end
+			local name = entry.Name or entry.towerName or "?"
+			local key = TowerUtils.NormalizeKey(entry.Key or entry.towerKey)
+			local owned = TowerUtils.GetOwned(Lobby.owned, name, key) or {}
+			table.insert(lines, ("%d. %s • Lv%s • %s • Artifact %s"):format(slot, name, tostring(owned.Lv or owned.Level or "?"), tostring(owned.Trait or "None"), if owned.ArtifactEnabled then "ON" else "OFF"))
+		end
+		loadoutLabel.Text = if Lobby.inventoryReady then table.concat(lines, "\n") else (if Lobby.busy then "Syncing inventory…" else "Inventory unavailable. Press SYNC LOADOUT to retry.")
+		local rec = getActiveGameplayRecord()
+		local missing, equipped = {}, Lobby.equipped()
+		for _, name in ipairs(Lobby.requirements()) do if not equipped[name] then table.insert(missing, name) end end
+		local mismatch = rec and (rec.map ~= Settings.lobbyMap or rec.difficulty ~= Settings.lobbyDifficulty)
+		checkLabel.Text = if not rec then "No gameplay selected for this stage. Select one in Saved, or enable recording."
+			elseif mismatch then "Selected gameplay targets another stage. Choose its map/difficulty before joining."
+			elseif not Lobby.inventoryReady then "Waiting for inventory before checking gameplay units."
+			elseif #missing > 0 then "Missing from loadout: " .. table.concat(missing, ", ")
+			else "Required unit names equipped. Review traits, levels and team roles before joining."
+		checkLabel.TextColor3 = if rec and not mismatch and Lobby.inventoryReady and #missing == 0 then THEME.Good else THEME.Warn
+		status.Text = if Lobby.busy then "Working…" else Lobby.status
+	end
+	Lobby.run(Lobby.sync)
+end
+
+if not IsLobby then
 	local RecPage = TabPages["Recorder"]
 
 	local RecCtrlCard = createSectionCard(RecPage, "RECORDER (1X CLOCK)", 1)
@@ -3836,19 +4194,26 @@ do
 
 	local BossNowBtn = makeButton(BossBtnRow, "SELL & MOVE NOW", THEME.Warn, Color3.fromRGB(20, 16, 10))
 	BossNowBtn.Size = UDim2.new(0.68, -3, 1, 0)
+	BossNowBtn.Visible = not IsLobby
 
 	local BossRefreshBtn = makeButton(BossBtnRow, "SYNC SLOTS", THEME.Card, THEME.Text)
 	BossRefreshBtn.Size = UDim2.new(0.32, -3, 1, 0)
 	BossRefreshBtn.Position = UDim2.new(0.68, 3, 0, 0)
+	if IsLobby then
+		BossRefreshBtn.Size = UDim2.fromScale(1, 1)
+		BossRefreshBtn.Position = UDim2.fromScale(0, 0)
+	end
 	addStroke(BossRefreshBtn, THEME.Stroke, 1)
 
 	BossNowBtn.MouseButton1Click:Connect(function()
+		if IsLobby then return end
 		task.spawn(function()
 			executeBossEndPathMove(nil, true)
 		end)
 	end)
 
 	BossRefreshBtn.MouseButton1Click:Connect(function()
+		if IsLobby then Lobby.run(Lobby.sync) return end
 		task.spawn(function()
 			refreshLoadoutCache()
 			notify("Synced loadout slots!", THEME.Accent)
@@ -3877,7 +4242,7 @@ do
 
 	UIHooks.refreshBoss = function()
 		local totalW = getStageTotalWaves()
-		local curWave = math.max(MatchState.wave, GameClient.CurrentWave or 0)
+		local curWave = if IsLobby then 0 else math.max(MatchState.wave, GameClient.CurrentWave or 0)
 		BossWaveLbl.Text = if totalW then ("W%d/%d"):format(curWave, totalW) else ("W%d (Inf)"):format(curWave)
 		BossStatusLbl.Text = ("Status: %s"):format(BossRuntime.statusText)
 		BossStatusLbl.TextColor3 = if BossRuntime.triggeredThisMatch then THEME.Good else THEME.Text
@@ -3997,7 +4362,7 @@ UIHooks.refreshGameplays = function()
 		selectBtn.Position = UDim2.new(0, 0, 1, -18)
 		selectBtn.TextSize = 10
 
-		local playBtn = makeButton(card, "PLAY", THEME.Good, Color3.fromRGB(14, 24, 18))
+		local playBtn = makeButton(card, if IsLobby then "ARM" else "PLAY", THEME.Good, Color3.fromRGB(14, 24, 18))
 		playBtn.Size = UDim2.fromOffset(52, 18)
 		playBtn.Position = UDim2.new(0, 73, 1, -18)
 		playBtn.TextSize = 10
@@ -4016,6 +4381,10 @@ UIHooks.refreshGameplays = function()
 		selectBtn.MouseButton1Click:Connect(function()
 			Settings.selectedGameplay = key
 			Settings.autoMatchStage = false
+			if IsLobby and MapData[rec.map] then
+				Settings.lobbyMap = rec.map
+				Settings.lobbyDifficulty = rec.difficulty or "Normal"
+			end
 			persistSettings()
 			if UIHooks.refreshGameplays then
 				UIHooks.refreshGameplays()
@@ -4029,6 +4398,10 @@ UIHooks.refreshGameplays = function()
 		playBtn.MouseButton1Click:Connect(function()
 			Settings.selectedGameplay = key
 			Settings.autoMatchStage = false
+			if IsLobby and MapData[rec.map] then
+				Settings.lobbyMap = rec.map
+				Settings.lobbyDifficulty = rec.difficulty or "Normal"
+			end
 			Settings.autoFarmEnabled = true
 			persistSettings()
 			syncFarmButtons()
@@ -4305,11 +4678,12 @@ UIHooks.refreshStatus = function()
 	local stageLabel = formatGameplayLabel(mapName, diff)
 	local clk = if MatchState.wave > 0 then formatTime(getRelativeClock()) else "Ready"
 	local spd = 1
-	pcall(function()
-		spd = TimeService:GetGameSpeed()
-	end)
+	if not IsLobby then
+		pcall(function() spd = TimeService:GetGameSpeed() end)
+	end
 
-	HeaderSub.Text = ("%s • %s • %gx"):format(stageLabel, clk, spd)
+	HeaderSub.Text = if IsLobby then ("Lobby • %s • %s"):format(stageLabel, if Settings.autoFarmEnabled then "Armed" else "Setup")
+		else ("%s • %s • %gx"):format(stageLabel, clk, spd)
 
 	local rec = getActiveGameplayRecord()
 	if rec then
@@ -4322,20 +4696,21 @@ UIHooks.refreshStatus = function()
 		FarmTimeLbl.Text = "Base: --"
 	end
 
-	FarmStepLbl.Text = PlayerRuntime.statusText
-	FarmWaveCashLbl.Text = ("W%d • $%d"):format(MatchState.wave, getCash())
+	FarmStepLbl.Text = if IsLobby then (if Settings.autoFarmEnabled then "Waiting for a match" else "Configure before joining") else PlayerRuntime.statusText
+	FarmWaveCashLbl.Text = if IsLobby then "Lobby" else ("W%d • $%d"):format(MatchState.wave, getCash())
+	if IsLobby and Lobby.refresh then Lobby.refresh() end
 	if Recorder.isRecording and activeTabName == "Recorder" then
 		UIHooks.refreshRecorder()
 	end
 end
 
 -- Sync initial match state if loaded mid-game or on Result screen
-if GameClient.IsGameStarted then
+if not IsLobby and GameClient.IsGameStarted then
 	MatchState.inMatch = true
 	MatchState.wave = GameClient.CurrentWave or 1
 	MatchState.waitingForWave1 = false
 	MatchState.matchStartClock = getClockNow()
-else
+elseif not IsLobby then
 	local resultOpen, outcomeWin = findResultScreenState()
 	if resultOpen then
 		MatchState.gameOver = true
@@ -4347,12 +4722,17 @@ selectTab("Farm")
 syncFarmButtons()
 task.spawn(refreshLoadoutCache)
 UIHooks.refreshStatus()
-UIHooks.refreshRecorder()
+if UIHooks.refreshRecorder then UIHooks.refreshRecorder() end
 UIHooks.refreshBoss()
 UIHooks.refreshGameplays()
+
+if not IsLobby and Settings.autoRecordNextMatch and not Settings.autoFarmEnabled
+	and not MatchState.inMatch and not MatchState.gameOver then
+	startRecording()
+end
 
 if Settings.autoFarmEnabled then
 	activateAutoFarmOnStart()
 end
 
-notify("Aether AF v2.6 ready!", THEME.Good)
+notify(if IsLobby then "Lobby setup ready! FPS and AFK settings are active." else "Aether AF v2.7 ready!", THEME.Good)
