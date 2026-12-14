@@ -1,0 +1,24 @@
+# Aether Tower Defense
+
+[AutoFarm](AetherTD_AutoFarm.lua) · [Lobby and loadout guide](AetherTD_AutoFarm_Lobby.md) · [Saved gameplays](ATD_Gameplays.md) · [Calibration launcher](Run_ATD_Calibration.lua)
+
+## Calibrate a saved gameplay
+
+1. Open AutoFarm. In **Saved**, use **Select** for your gameplay. Leave Auto Farm off. Keep the UI open if autosave is off.
+2. Join the stage with the whole party. Before anyone starts wave 1, each player runs the calibration launcher once. For Raid Hard, select RaidHard3_P1, RaidHard3_P2 or RaidHard3_P3 on the corresponding account.
+3. Let the match finish, including a loss. Check for **File saved & verified**. Each client writes one AetherCalibration_*.jsonl file to its local workspace. Keep all three files from the same match together. If verification fails, keep the panel open and use **Retry File Save**.
+
+```lua
+local url = "https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/ATD/Run_ATD_Calibration.lua"
+local run, err = loadstring(game:HttpGet(url))
+assert(run, err)
+run()
+```
+
+The launcher bundles the recorder and runs one match at 2× with ASAP playback, Auto Ready and Auto Cast enabled. It uses the selected gameplay’s Auto Skip preferences. RaidHard3 votes through wave 47 and stops voting at wave 48. Calibration settings are temporary. The client needs HTTP access, loadstring, writefile and readfile.
+
+[AetherTD_Calibration.lua](AetherTD_Calibration.lua) is the standalone recorder for manual play. Run only one recorder per client. Calibration traces stay on your device.
+
+## Checks
+
+Run the commands in the [gameplay guide](ATD_Gameplays.md#checks) from this folder. The lobby harness also checks the three calibration roles using simulated client services.

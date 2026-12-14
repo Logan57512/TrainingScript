@@ -6,6 +6,11 @@ const traitEffects=JSON.parse(readFileSync(new URL('./fixtures/ATD_TraitEffects.
 const lua=v=>v===null?'nil':Array.isArray(v)?'{'+v.map(lua).join(',')+'}':typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>'['+lua(k)+']='+lua(x)).join(',')+'}':typeof v==='string'?JSON.stringify(v):String(v);
 const vm=await LuauState.createAsync();
 vm.loadstring(source,'AetherTD_AutoFarm.lua',true);
+const launcher=readFileSync(new URL('../Run_ATD_Calibration.lua',import.meta.url),'utf8');
+vm.loadstring(launcher,'Run_ATD_Calibration.lua',true);
+const catalog=readFileSync(new URL('../ATD_Gameplays.lua',import.meta.url),'utf8');
+const raids=[...catalog.matchAll(/json = \[==\[([\s\S]*?)\]==\]/g)].flatMap(m=>Object.values(JSON.parse(m[1]).gameplays)).filter(r=>r.label.startsWith('RaidHard3_'));
+const sessionCode=launcher.slice(launcher.indexOf('for _,item in pairs(catalog.plans)'),launcher.indexOf('assert(type(writefile)'));
 const harness=String.raw`
 local traitData={ByName=__TRAIT_EFFECTS__}
 local function clone(t)
@@ -166,11 +171,11 @@ local function boot(config)
  local UDim2={new=function(...)return {X={Offset=0},Y={Offset=0}}end,fromOffset=function()return {}end,fromScale=function()return {}end}
  local UDim={new=function()return {}end}local Color3={fromRGB=function(...)return {...}end,new=function(...)return {...}end}
  local Vector2={new=function()return {}end}local Font={new=function()return {}end}
- local function start()
+ local function start(...)
 __SOURCE__
-return {settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
+return {runtime=PlayerRuntime,settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
  end
- local api=start()
+ local api=start(config.calibration)
  function api.find(n)for _,o in ipairs(objects)do if o.Name==n and not o.Destroyed then return o end end error("Missing object "..n)end
  function api.click(text,event)
   for i=#objects,1,-1 do local o=objects[i]if o.ClassName=="TextButton"and o.Text==text and not o.Destroyed then o[event or "MouseButton1Click"]:Fire()return end end error("Missing button "..text)
@@ -341,7 +346,35 @@ assert(#teleporting.calls.equip==0,"Teleport must cancel pending loadout work")t
 local inMatch=boot({match=true,gameplays=teams,owned=bestOwned})
 inMatch.select("A")assert(inMatch.calls.unequip==0 and #inMatch.calls.equip==0,"Match Select must not change lobby loadouts")inMatch.cleanup(false)
 table.insert(passed,"Best loadout: repeated Select, new copies, trait-before-level ranking, farm Crystal, artifact ties, exact verification, missing/oversized preflight, rollback, server rejection, latest selection during sync/clear/equip, serialized RPCs, unload/teleport cancellation, match isolation")
+local raids=__RAIDS__
+assert(#raids==3)
+for i,rec in ipairs(raids) do
+ local Players={GetPlayers=function()return {1,2,3}end}
+ local workspace={FindFirstChild=function()return nil end}
+ local storage={GetAttribute=function(_,k)return k=="SelectedMap" and "Raid" or "Hard" end}
+ local catalog={plans={}}
+ local SLOT,PREFERRED,RUNS,URL=0,"",1,"mock"
+ local active=true
+ local function capture(args)
+  args.emit=function()end
+  return {IsRecording=function()return active end,Stop=function()active=false end}
+ end
+ __SESSION__
+ session.live={label=rec.label,record=rec}
+ local slots={}
+ for name in pairs(rec.towers) do table.insert(slots,{Name=name,Key="t_1"}) end
+ local a=boot({match=true,loadout=slots,settings={selectedGameplay="C1Expert",autoSkipWave=false,autoSkills=false},calibration=session})
+ assert(session.running and session.plan.label==rec.label and session.plan.slot==i)
+ assert(session.args.metadata.settings.stopSkipAtWave==48 and session.args.metadata.settings.skipDelay==0.5)
+ assert(a.settings.autoSkills and a.settings.asapPlayback and not a.settings.autoSave and #a.calls.http==0)
+ assert(a.runtime.skipDelayFor(47)==0.5 and a.runtime.skipDelayFor(48)==nil)
+ assert(#session.args.steps==#rec.steps)
+ a.cleanup(false)
+ assert(not active and not session.running)
+ assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).autoSkipWave==false)
+end
+table.insert(passed,"Calibration preflight, all RaidHard3 slots, skip cutoff, no autosave or library reload and cleanup")
 return table.concat(passed,"\n")
 `;
-try {console.log(...await vm.loadstring(harness.replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
+try {console.log(...await vm.loadstring(harness.replace('__SESSION__',sessionCode).replace('__RAIDS__',lua(raids)).replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
 finally{vm.destroy();}
