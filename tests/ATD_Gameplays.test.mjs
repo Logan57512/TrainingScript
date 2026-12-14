@@ -4,18 +4,20 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 const source=readFileSync(new URL('../ATD_Gameplays.lua',import.meta.url),'utf8');
-const entries=[...source.matchAll(/id = "(C1E3Idle_P[12])", playerSlot = (\d), usernamePrefix = "([IV])", revision = 1, json = \[==\[\n([\s\S]*?)\n\]==\]/g)];
-assert.equal(entries.length,2,'Only the two supplied gameplays may be embedded');
+const entries=[...source.matchAll(/id = "([^"]+)", playerSlot = (\d), usernamePrefix = "([IVS])", revision = 1, json = \[==\[\n([\s\S]*?)\n\]==\]/g)];
+assert.equal(entries.length,5,'Only the five supplied gameplays may be embedded');
+const expectedRoles={C1E3Idle_P1:1,C1E3Idle_P2:2,NorthSpeed3_P1:1,NorthSpeed3_P2:2,NorthSpeed3_P3:3};
+assert.deepEqual(entries.map(e=>e[1]).sort(),Object.keys(expectedRoles).sort());
 const lua=v=>v===null?'nil':Array.isArray(v)?'{'+v.map(lua).join(',')+'}':typeof v==='object'?'{'+Object.entries(v).map(([k,x])=>'['+lua(k)+']='+lua(x)).join(',')+'}':typeof v==='string'?JSON.stringify(v):String(v);
-const fixtures=entries.map((entry,index)=>{
+const fixtures=entries.map(entry=>{
  const [_,id,role,prefix,raw]=entry;
  const doc=JSON.parse(raw);
  assert.deepEqual(Object.keys(doc.gameplays),[id]);
- assert.equal(Number(role),index+1);
- assert.equal(prefix,index===0?'I':'V');
- const originalFingerprints={C1E3Idle_P1:'19a693f43519f58672ecd1361f521c6f26d48b09384d2872591f5feb95e3bedb',C1E3Idle_P2:'19aecf7be4eff366a0e27342a86f69915adb2afab044b8cc03aabd5fd90ea908'};
+ assert.equal(Number(role),expectedRoles[id]);
+ assert.equal(prefix,{1:'I',2:'V',3:'S'}[role]);
+ const originalFingerprints={C1E3Idle_P1:'19a693f43519f58672ecd1361f521c6f26d48b09384d2872591f5feb95e3bedb',C1E3Idle_P2:'19aecf7be4eff366a0e27342a86f69915adb2afab044b8cc03aabd5fd90ea908',NorthSpeed3_P1:'58ab35bedae0dd6a5c70e8a20b18001cbfa5d21eed90ac6262c0b25aa3345096',NorthSpeed3_P2:'9f90d8ba5c8b5947894d8aa8faed54d519a92e5dc8cf3bc0a41acba885ec48df',NorthSpeed3_P3:'dbf4c598111ed58e512d01ce3505b46ad181d1cd886eaa7d69fb8816d5faacb5'};
  assert.equal(createHash('sha256').update(JSON.stringify(doc)).digest('hex'),originalFingerprints[id],'Embedded JSON must preserve the supplied document');
- return {raw,doc};
+ return {raw,doc,role:Number(role),prefix,id};
 });
 const vm=await LuauState.createAsync();
 vm.loadstring(source,'ATD_Gameplays.lua',true);
@@ -39,25 +41,34 @@ ${source}
 end
 local catalog=run("module")
 assert(#decoded==0,"Module import must not decode any gameplay")
-for _,name in ipairs({"IPlayer","iLower","VPlayer","vLower","SPlayer","Other",""})do
+for _,name in ipairs({"IPlayer","iLower","VPlayer","vLower","SPlayer","sLower","Other",""})do
  decoded={}
  local p=catalog.BuildForUsername(name)
  local count=0 for _ in pairs(p.gameplays)do count+=1 end
  local first=name:sub(1,1):upper()
- if first=="I"or first=="V"then
-  local role=first=="I"and 1 or 2
-  local id="C1E3Idle_P"..role
-  assert(count==1 and p.playerSlot==role and p.gameplays[id]and #decoded==1 and decoded[1]==role)
-  assert(p.gameplays[id]._atdLibrary.usernamePrefix==first and p.gameplays[id]._atdLibrary.playerSlot==role)
+ local role=({I=1,V=2,S=3})[first]
+ if role then
+  local expectedCount=role==3 and 1 or 2
+  assert(count==expectedCount and p.playerSlot==role and #decoded==expectedCount)
+  for _,index in ipairs(decoded)do assert(fixtures[index].role==role,"Decoded another player's gameplay")end
+  for _,f in ipairs(fixtures)do
+   if f.role==role then
+    local r=p.gameplays[f.id]
+    assert(r and r._atdLibrary.usernamePrefix==first and r._atdLibrary.playerSlot==role)
+    assert(#r.steps==#f.doc.gameplays[f.id].steps)
+   else assert(p.gameplays[f.id]==nil)end
+  end
   assert(p.settings==nil,"File settings must not change the player configuration")
- else assert(count==0 and #decoded==0,"Unpublished or unmatched roles must not decode other players' gameplays")end
+ else assert(count==0 and #decoded==0,"Unmatched roles must not decode other players' gameplays")end
 end
 decoded={} run()
-assert(_G.__AetherTD_PendingGameplays.gameplays.C1E3Idle_P1 and #decoded==1 and decoded[1]==1)
+assert(_G.__AetherTD_PendingGameplays.gameplays.C1E3Idle_P1 and _G.__AetherTD_PendingGameplays.gameplays.NorthSpeed3_P1 and #decoded==2)
 local received
 _G.__AetherTD_ImportGameplays=function(p)received=p return true,1 end
 player.Name="VPlayer"decoded={} run()
-assert(received.gameplays.C1E3Idle_P2 and not received.gameplays.C1E3Idle_P1 and #decoded==1 and decoded[1]==2)
-return "Catalog: exact attached data; I/V/lowercase roles; S and unknown usernames empty; decode isolation; settings ignored; standalone before/after AutoFarm"
+assert(received.gameplays.C1E3Idle_P2 and received.gameplays.NorthSpeed3_P2 and not received.gameplays.NorthSpeed3_P1 and #decoded==2)
+player.Name="SPlayer"decoded={}run()
+assert(received.gameplays.NorthSpeed3_P3 and not received.gameplays.NorthSpeed3_P2 and not received.gameplays.C1E3Idle_P1 and #decoded==1)
+return "Catalog: all five supplied payloads; I/V receive two own gameplays, S receives one; lowercase and unknown usernames; decode isolation; settings ignored; standalone before/after AutoFarm"
 `;
 try{console.log(...await vm.loadstring(harness,'catalog-regression',true)());}finally{vm.destroy();}
