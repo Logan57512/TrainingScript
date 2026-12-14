@@ -25,19 +25,17 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterPlayer = game:GetService("StarterPlayer")
 local RunService = game:GetService("RunService")
 local HttpService = game:GetService("HttpService")
+local function unavailable(reason)
+	if not session then warn("[Calibration] " .. reason) end
+	return nil, reason
+end
+
 local player = Players.LocalPlayer
-if not player then
-	warn("[Calibration] Run in a client context.")
-	return
-end
+if not player then return unavailable("LocalPlayer unavailable. Run on the client.") end
 local playerGui = player:WaitForChild("PlayerGui", 10)
-if not playerGui then
-	warn("[Calibration] PlayerGui unavailable.")
-	return
-end
+if not playerGui then return unavailable("PlayerGui unavailable after 10s.") end
 if playerGui:FindFirstChild("AetherCalibration") then
-	warn("[Calibration] Existing recorder retained. Export its trace first.")
-	return
+	return unavailable("Existing recorder retained. Export and close its panel first.")
 end
 
 local function find(root, path)
@@ -55,27 +53,52 @@ local function readModule(root, path)
 	return nil
 end
 
-local registry = readModule(ReplicatedStorage, {"Shared", "Modules", "Core", "ServiceRegistry"})
-local function service(name)
-	if not registry then return nil end
-	local ok, value = pcall(registry.GetService, registry, name)
-	return if ok then value else nil
+local bound = (session and session.bindings) or {}
+local registry
+local function service(name, path)
+	registry = registry or readModule(ReplicatedStorage, {"Shared", "Modules", "Core", "ServiceRegistry"})
+	if registry then
+		local ok, value = pcall(function() return registry:GetService(name) end)
+		if ok and value then return value end
+	end
+	return readModule(ReplicatedStorage, path)
 end
 
-local signals = readModule(StarterPlayer, {"StarterPlayerScripts", "Client", "ClientSignals"})
-local timeService = service("TimeService")
-local gameClient = service("GameClient")
-local towerClient = service("TowerClient")
-local enemyClient = service("EnemyClient")
-if session and (not signals or not signals.GameOver or not signals.WaveStarted or not signals.Restarted) then return nil end
-if not timeService or not gameClient or not towerClient or not enemyClient
-	or type(enemyClient.Get) ~= "function" or type(towerClient.ActiveTowers) ~= "table" then
-	warn("[Calibration] Game client services unavailable. Start after the stage client has loaded.")
-	return
+local signals, timeService, gameClient, towerClient, enemyClient
+local function missingDependency()
+	signals = bound.signals or signals or readModule(StarterPlayer, {"StarterPlayerScripts", "Client", "ClientSignals"})
+	if session then
+		for _, name in ipairs({"GameOver", "WaveStarted", "Restarted"}) do
+			if not signals or not signals[name] or type(signals[name].Connect) ~= "function" then
+				return "ClientSignals." .. name
+			end
+		end
+	end
+	gameClient = bound.gameClient or gameClient or service("GameClient", {"Shared","Services","System","GameClient"})
+	if not gameClient then return "GameClient" end
+	timeService = bound.timeService or timeService or service("TimeService", {"Shared","Services","System","TimeService"})
+	if not timeService then return "TimeService" end
+	towerClient = bound.towerClient or towerClient or service("TowerClient", {"Shared","Services","Entities","TowerService","TowerClient"})
+	if not towerClient or type(towerClient.ActiveTowers) ~= "table" then return "TowerClient.ActiveTowers" end
+	enemyClient = bound.enemyClient or enemyClient or service("EnemyClient", {"Shared","Services","Entities","EnemyService","EnemyClient"})
+	if not enemyClient or type(enemyClient.Get) ~= "function" then return "EnemyClient.Get" end
+	return nil
+end
+
+local deadline = os.clock() + 10
+while true do
+	local missing = missingDependency()
+	if session and session.cancelled and session.cancelled() then return unavailable("Calibration was stopped during startup.") end
+	if session and gameClient and (gameClient.CurrentWave or 0) > 0 then
+		return unavailable("Wave 1 already started. Launch calibration before the next match.")
+	end
+	if not missing then break end
+	if os.clock() >= deadline then return unavailable(missing .. " unavailable after 10s.") end
+	task.wait(0.1)
 end
 local enemyData = readModule(ReplicatedStorage, {"Settings", "Data", "EnemyData"})
-local towerData = readModule(ReplicatedStorage, {"Settings", "Data", "TowerData"})
-local skills = readModule(ReplicatedStorage, {"Shared", "Services", "Entities", "TowerService", "TowerClient", "TowerSkills"})
+local towerData = bound.towerData or readModule(ReplicatedStorage, {"Settings", "Data", "TowerData"})
+local skills = bound.skills or readModule(ReplicatedStorage, {"Shared", "Services", "Entities", "TowerService", "TowerClient", "TowerSkills"})
 
 -- String-key dictionaries preserve numeric keys and mixed Luau tables in JSON.
 local function clean(value, depth, seen)
@@ -562,6 +585,7 @@ local initialOk, initialError = pcall(sample, true)
 if not initialOk then
 	append("recorder_error", {message = tostring(initialError)})
 	stop("initial_sample_failed")
+	return unavailable("First sample failed: " .. tostring(initialError))
 end
 local movementAt = started
 connect(RunService.Heartbeat, function()
@@ -688,15 +712,16 @@ function session.stop(reason)
 end
 
 function session.arm()
-	if session.rec and session.rec.IsRecording() then session.stop("restart_boundary") return false end
+	if session.rec and session.rec.IsRecording() then session.stop("restart_boundary") return false,"Previous capture is still running." end
 	local map,diff=stageInfo()
 	if not session.running or map~=session.map or diff~=session.diff or #Players:GetPlayers()~=session.count then
 		session.stop("stage_or_party_changed")
-		return false
+		return false,"Stage or party changed during calibration."
 	end
 	if session.rec then session.rec.Gui:Destroy() end
 	local plan=session.plan
-	local args = {managed=true,label=plan.label,steps=plan.steps,metadata={
+	local args = {managed=true,label=plan.label,steps=plan.steps,bindings=session.bindings,
+		cancelled=function() return not session.running end,metadata={
 		playerSlot=plan.slot,partySize=session.count,run=session.completed+1,origin=plan.origin,
 		settings={asapPlayback=true,autoSkills=true,chainSaintBuffs=session.chainSaintBuffs,autoSkipWave=plan.settings.autoSkipWave,
 			gameSpeed=session.matchSpeed(),autoSpeed=session.autoSpeed,skipReferenceSpeed=2,
@@ -730,11 +755,11 @@ function session.arm()
 		end)
 	end
 	session.args = args
-	local ok,record = pcall(capture,args)
+	local ok,record,reason = pcall(capture,args)
 	if not ok or not record or not record.IsRecording() then
+		local detail = if ok then reason or "Recorder stopped during initialization." else tostring(record)
 		session.stop("recorder_unavailable")
-		session.message("Recorder unavailable: "..tostring(record))
-		return false
+		return false,"Recorder unavailable: "..detail
 	end
 	session.rec=record
 	return true
@@ -769,7 +794,8 @@ function session.start(settings,saved,loadout,owned,utils,client)
 	session.plan,session.profiles,session.map,session.diff,session.count=plan,profiles,stage,diff,count
 	session.autoSpeed=settings.autoSpeed
 	session.running=true
-	if not session.arm() then return false,"Capture could not start" end
+	local armed,reason=session.arm()
+	if not armed then return false,reason end
 	settings.selectedGameplay=plan.label
 	settings.autoMatchStage=false
 	settings.autoFarmEnabled=true

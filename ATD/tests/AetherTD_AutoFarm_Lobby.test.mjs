@@ -11,6 +11,7 @@ vm.loadstring(launcher,'Run_ATD_Calibration.lua',true);
 const catalog=readFileSync(new URL('../ATD_Gameplays.lua',import.meta.url),'utf8');
 const raids=[...catalog.matchAll(/json = \[==\[([\s\S]*?)\]==\]/g)].flatMap(m=>Object.values(JSON.parse(m[1]).gameplays)).filter(r=>r.label.startsWith('RaidHard3_'));
 const sessionCode=launcher.slice(launcher.indexOf('for _,item in pairs(catalog.plans)'),launcher.indexOf('assert(type(writefile)'));
+const recorder=launcher.slice(launcher.indexOf('local function capture(...)'),launcher.indexOf('\nlocal Http = game:GetService("HttpService")'));
 const harness=String.raw`
 local traitData={ByName=__TRAIT_EFFECTS__}
 local function clone(t)
@@ -49,6 +50,8 @@ local function boot(config)
  local methods={}
  function methods:FindFirstChild(n)for _,c in ipairs(self._children)do if c.Name==n and not c.Destroyed then return c end end end
  function methods:WaitForChild(n)if n=="Map" then calls.mapWait=true end return assert(self:FindFirstChild(n),self.Path.." missing "..n)end
+ function methods:GetServerTimeNow()return elapsed end
+ function methods:GetAttributes()return self._attrs end
  function methods:GetChildren()local out={}for _,c in ipairs(self._children)do if not c.Destroyed then table.insert(out,c)end end return out end
  function methods:GetDescendants()return {}end
  function methods:GetAttribute(n)return self._attrs[n]end
@@ -62,7 +65,7 @@ local function boot(config)
    _children={},_attrs={},_signals={},Visible=true,AbsoluteSize={X=330,Y=295},Position={X={Offset=0},Y={Offset=0}}},
    {__index=function(self,k)
     if methods[k]then return methods[k]end
-    if k:match("Changed$")or k:match("Began$")or k:match("Ended$")or k=="Idled" or k=="OnTeleport" or k=="Activated" or k=="FocusLost" or k=="MouseButton1Click" or k=="ChildAdded"then
+    if k:match("Changed$")or k:match("Began$")or k:match("Ended$")or k=="Idled" or k=="OnTeleport" or k=="Activated" or k=="FocusLost" or k=="MouseButton1Click" or k=="ChildAdded" or k=="Destroying" then
      self._signals[k]=self._signals[k]or signal()return self._signals[k]
     end
     return self:FindFirstChild(k)
@@ -128,14 +131,16 @@ local function boot(config)
   SetGameSpeed=function(_,v)table.insert(calls.speed,v) actualSpeed=v end}
  local net=setmetatable({DataService={GetDataValue={Invoke=function(key)return promise(key=="Loadout"and inventoryLoadout or owned)end}}},
   {__index=function(self,k)local t=setmetatable({},{__index=function(self,n)return {Fire=function(...)table.insert(calls.battle,{k,n})end}end})return t end})
+ local enemy={Get=function()return nil end}
  local registry={_isStarted=true,GetService=function(self,n)
+  if config.calibration and n=="EnemyClient" then error("Client only available as a module")end
   local s={TowerClient={ActiveTowers={},TowerCounts={}},EnemyClient={},TimeService=timeService,EconomyService={GetCash=function()return 0 end},GameClient=gameClient,
    InventoryClient=inventory,PartyController=party}
   return assert(s[n],"Missing service "..n)
  end}
  if config.match then
   node("System",nil,services)local c=node("Client",nil,scripts)node("ClientSignals","ModuleScript",c)
-  local entities=node("Entities",nil,services)local ts=node("TowerService",nil,entities)local tc=node("TowerClient","ModuleScript",ts)
+  local entities=node("Entities",nil,services) node("EnemyClient","ModuleScript",node("EnemyService",nil,entities)) local ts=node("TowerService",nil,entities)local tc=node("TowerClient","ModuleScript",ts)
   node("TowerSkills","ModuleScript",tc)local tu=node("Utils",nil,ts)node("PlaceValidator","ModuleScript",tu)
   node("GamePassBenefits","ModuleScript",core)local tw=node("Tower",nil,core)node("TowerStatCalculator","ModuleScript",tw)node("GetPath","ModuleScript",core)
   local map=node("Map",nil,workspace)map:SetAttribute("MapReady",true)map:SetAttribute("GameplayReady",true)
@@ -148,15 +153,15 @@ local function boot(config)
   if config.httpFails then error("Offline")end
   return "catalog-stub"
  end,GetService=function(self,k)
-  local svc={Players={LocalPlayer=player},ReplicatedStorage=rs,StarterPlayer=starter,UserInputService={InputBegan=signal(),InputChanged=signal(),InputEnded=signal()},
-   HttpService={JSONEncode=function(self,t)return encode(t)end,JSONDecode=function(self,s)return decode(s)end},TeleportService=teleport,
+  local svc={RunService={Heartbeat=signal()},Players={LocalPlayer=player,GetPlayers=function()return {player,2,3}end},ReplicatedStorage=rs,StarterPlayer=starter,UserInputService={InputBegan=signal(),InputChanged=signal(),InputEnded=signal()},
+   HttpService={GenerateGUID=function()return "00000001-guid" end,JSONEncode=function(self,t)return encode(t)end,JSONDecode=function(self,s)return decode(s)end},TeleportService=teleport,
    TweenService={Create=function()return {Play=function()end}end},CollectionService={GetTagged=function()return {}end},VirtualUser={CaptureController=function()end,ClickButton2=function()end}}
   return assert(svc[k],"Missing service "..k)
  end}
  local function require(m)
   assert(m,"Missing module")table.insert(calls.modules,m.Path)
   local n=m.Name
-  if n=="GamePassBenefits"then return {SPEED_ATTRIBUTE="HasSpeedPass"} elseif n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return config.towerData or {ByName={}}
+  if n=="EnemyClient"then return enemy elseif n=="GamePassBenefits"then return {SPEED_ATTRIBUTE="HasSpeedPass"} elseif n=="ServiceRegistry"then return registry elseif n=="Net"then return net elseif n=="TowerData"then return config.towerData or {ByName={}}
   elseif n=="TraitData"then return traitData elseif n=="MapData"then return mapData elseif n=="TowerUtils"then return towerUtils elseif n=="ClientSignals"then return matchSignals
   elseif n=="InventoryClient"then return inventory elseif n=="PartyController"then return party
   elseif n=="StageSelectionUI"then return {Open=function()calls.openStage=true end}end
@@ -176,6 +181,17 @@ local function boot(config)
  local UDim2={new=function(...)return {X={Offset=0},Y={Offset=0}}end,fromOffset=function()return {}end,fromScale=function()return {}end}
  local UDim={new=function()return {}end}local Color3={fromRGB=function(...)return {...}end,new=function(...)return {...}end}
  local Vector2={new=function()return {}end}local Font={new=function()return {}end}
+ local files={}
+ local function writefile(path,data)files[path]=data end
+ local function readfile(path)return files[path]end
+ local os=setmetatable({clock=function()return elapsed+(config.clockOffset or 0) end},{__index=os})
+ __RECORDER__
+ if config.calibration then
+  config.calibration.testCapture=capture
+  config.calibration.testSignals=matchSignals
+  config.calibration.testFiles=files
+  config.calibration.expire=function()config.clockOffset=11 end
+ end
  local function start(...)
 __SOURCE__
 return {applySpeed=applyPreferredSpeed,runtime=PlayerRuntime,settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
@@ -364,17 +380,14 @@ for i,rec in ipairs(raids) do
  local storage={GetAttribute=function(_,k)return k=="SelectedMap" and "Raid" or "Hard" end}
  local catalog={plans={}}
  local SLOT,PREFERRED,RUNS,URL=0,"",1,"mock"
- local active=true
- local function capture(args)
-  args.emit=function()end
-  return {IsRecording=function()return active end,Stop=function()active=false end}
- end
+ local capture
  __SESSION__
+ capture=function(args)return session.testCapture(args)end
  session.live={label=rec.label,record=rec,autoSpeed=if i==3 then 0 else nil}
  local slots={}
  for name in pairs(rec.towers) do table.insert(slots,{Name=name,Key="t_1"}) end
  local a=boot({match=true,pass=i<3,speed=1.5,fpsAlias=i==3,loadout=slots,settings={fpsCap=10,autoSpeed=2,selectedGameplay="C1Expert",autoSkipWave=false,autoSkills=false},calibration=session})
- assert(session.running and session.plan.label==rec.label and session.plan.slot==i)
+ assert(session.running and session.plan.label==rec.label and session.plan.slot==i,a.runtime.statusText)
  assert(session.args.metadata.settings.stopSkipAtWave==48 and session.args.metadata.settings.skipDelay==0.5)
  assert(a.settings.autoSkills and a.settings.asapPlayback and not a.settings.autoSave and #a.calls.http==0)
  assert(a.calls.fps[1]==20 and session.args.metadata.settings.fpsCap==20 and session.args.metadata.settings.fpsRequestOk)
@@ -392,13 +405,45 @@ for i,rec in ipairs(raids) do
  end
  assert(a.runtime.skipDelayFor(48)==nil)
  assert(#session.args.steps==#rec.steps)
+ assert(session.rec.IsRecording() and #session.rec.GetLines()>5)
+ assert(session.bindings.enemyClient.Get and session.bindings.signals==session.testSignals)
+ session.testSignals.WaveStarted:Fire(1)
+ session.testSignals.GameOver:Fire(false,0,0,0,{},800,400)
+ assert(session.completed==1 and not session.running and not session.rec.IsRecording())
+ local path,data=next(session.testFiles)
+ assert(path:find(rec.label) and data==table.concat(session.rec.GetLines()))
+ assert(decode(session.rec.GetLines()[1]:gsub("%s+$","")).kind=="trace_header")
  a.cleanup(false)
- assert(not active and not session.running)
+ session.rec.Gui:Destroy()
+ session.rec=nil
+ session.running=true
+ -- Exercise the real wait loop on a client that creates ActiveTowers late.
+ local original=session.bindings.towerClient.ActiveTowers
+ session.bindings.towerClient.ActiveTowers=nil
+ local waiter=coroutine.create(session.arm)
+ local function resume()
+  local ok,value,reason=coroutine.resume(waiter)
+  assert(ok,tostring(value))
+  return value,reason
+ end
+ assert(resume()==0.1)
+ session.bindings.towerClient.ActiveTowers=original
+ assert(resume()==true)
+ session.stop("manual")
+ session.rec.Gui:Destroy()
+ session.rec=nil
+ session.running=true
+ session.bindings.enemyClient.Get=nil
+ waiter=coroutine.create(session.arm)
+ assert(resume()==0.1)
+ session.expire()
+ local armed,reason=resume()
+ assert(not armed and not session.running and reason:find("EnemyClient.Get",1,true))
  assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).autoSkipWave==false)
  assert(decode(a.player:GetAttribute("AetherTD_AF_Settings")).fpsCap==10)
 end
-table.insert(passed,"Calibration preflight, all RaidHard3 slots, skip cutoff, no autosave or library reload and cleanup")
+table.insert(passed,"Bundled recorder for all RaidHard3 roles, service fallback, skip cutoff, loss export, settings isolation and error details")
 return table.concat(passed,"\n")
 `;
-try {console.log(...await vm.loadstring(harness.replace('__SESSION__',sessionCode).replace('__RAIDS__',lua(raids)).replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
+try {console.log(...await vm.loadstring(harness.replace('__RECORDER__',recorder).replace('__SESSION__',sessionCode).replace('__RAIDS__',lua(raids)).replace('__SOURCE__',source).replace('__TRAIT_EFFECTS__',lua(traitEffects)),'lobby-regression',true)());}
 finally{vm.destroy();}

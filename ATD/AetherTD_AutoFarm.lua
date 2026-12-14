@@ -3161,7 +3161,8 @@ table.insert(Connections, ClientSignals.Restarted:Connect(function()
 	if Cal then
 		if Cal.pending and Cal.running then
 			Cal.pending = false
-			Cal.arm()
+			local armed, reason = Cal.arm()
+			if not armed then Cal.message(reason) end
 		else
 			Cal.stop("unexpected_restart")
 		end
@@ -5048,6 +5049,13 @@ end
 if Cal then
 	Cal.chainSaintBuffs = true
 	Cal.matchSpeed = PlayerRuntime.matchSpeed
+	-- Use the same resolved client modules as playback, including direct
+	-- module fallbacks when the service registry does not expose a client.
+	Cal.bindings = {
+		signals = ClientSignals, timeService = TimeService, gameClient = GameClient,
+		towerClient = TowerClient, enemyClient = EnemyClient,
+		towerData = TowerData, skills = TowerSkills,
+	}
 	Cal.disable=function()
 		Settings.autoFarmEnabled=false
 		MatchState.replayGeneration+=1
