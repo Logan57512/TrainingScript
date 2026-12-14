@@ -2,12 +2,14 @@
 
 Run the same `Load_AetherTD_AutoFarm.lua` in the lobby or in a match. The lobby is detected from its replicated controller hierarchy; it does not wait for a battle map or load battle services.
 
-1. In **Saved**, select a gameplay. Its recorded map and difficulty become the lobby target. **ARM** also enables farming for the next match.
-2. In **Plan**, review the synced loadout, levels, traits, artifact switches, and missing gameplay unit names. **Equip Missing Gameplay Units** fills available slots using the recorded copy, or a single owned copy. It leaves existing slots alone. When multiple other copies are available, choose one in **Open Game's Units Menu**, then sync again.
+1. In **Saved**, select a gameplay. Its recorded map and difficulty become the lobby target, and the lobby automatically equips its required units using the best owned copies. Clicking **SELECTED** rechecks the inventory and corrects the loadout again. **ARM** also prepares the loadout and enables farming for the next match.
+2. In **Plan**, review the synced loadout, levels, traits, artifact switches, and missing gameplay unit names. **Equip Best Gameplay Units** repeats the same setup. Combat copies are ranked by their current trait's damage/cooldown multiplier, then range bonus; unit level breaks equal trait strength, followed by an enabled artifact. Income units, including Orvann, prefer Crystal; income bonus takes priority over combat bonuses. The script uses the current game's TraitData and TowerData.
 3. In **Lobby**, adjust stage, difficulty, and farming options. **Apply Stage & Open Play Menu** creates or updates your party's stage through the current PartyController. Only the leader can update an open party; the server validates unlocks and party size. Press Play in the game's menu to enter.
 4. Use **Arm for Next Match** to enable playback after joining. To record a new gameplay instead, disarm farming and enable **Record Next Match** in Plan. Recording starts before wave 1 when the script loads in the match.
 
-The loadout check verifies unit names. It does not guarantee a win or identical stats: choose traits, artifacts, tower levels, and team roles appropriate to the recorded strategy. The script does not buy or reroll perks.
+The script checks that every required unit is owned before changing occupied slots. If the loadout needs correction, it unequips all units and equips one selected copy per required unit, in alphabetical unit-name order. Missing units or more than five required unit types leave the loadout intact. Repeated clicks are serialized, and the most recent gameplay selection takes priority. A rejected rebuild attempts to restore the previous loadout and reports the result in Saved. An already correct loadout is verified without another unequip request.
+
+Review the resulting Boss slot labels after changing teams. The script chooses among exact required unit names; it does not substitute evolutions, buy units, reroll traits, or change artifact switches. Loadout matching does not guarantee a win or identical stats to the recording.
 
 **Boss** configures the next match's boss movement settings and selected loadout slots. Manual selling/moving and the battle monitors stay inactive in the lobby.
 
