@@ -1329,7 +1329,31 @@ local function placeTowerDirect(step: any, preResolved: { key: string?, ownedDat
 	return true, towerId, nil
 end
 
+-- Keep skip timing until match end, even when all purchases finish early.
+-- A new session invalidates delayed votes without writing to saved Settings.
+function PlayerRuntime.setSkip(record)
+	local cfg = record and record.settings
+	PlayerRuntime.skipSession = { config = if type(cfg) == "table" then cfg else {} }
+end
+
+function PlayerRuntime.skipDelayFor(wave)
+	if not alive or not Settings.autoFarmEnabled or MatchState.gameOver then return nil end
+	local cfg = PlayerRuntime.skipSession.config
+	local enabled = cfg.autoSkipWave
+	if type(enabled) ~= "boolean" then enabled = Settings.autoSkipWave end
+	local cutoff = cfg.stopSkipAtWave
+	if not enabled or (type(cutoff) == "number" and cutoff >= 1 and cutoff % 1 == 0 and wave >= cutoff) then
+		return nil
+	end
+	local delay = cfg.skipDelay
+	if type(delay) ~= "number" or not (delay >= 0 and delay < math.huge) then delay = Settings.skipDelay end
+	return math.max(0.1, delay)
+end
+
+PlayerRuntime.setSkip(nil)
+
 stopPlayback = function(reason: string?)
+	PlayerRuntime.setSkip(nil)
 	for _, worker in ipairs(PlayerRuntime.workers) do
 		pcall(task.cancel, worker)
 	end
@@ -1498,6 +1522,7 @@ local function startPlayback()
 		return
 	end
 
+	PlayerRuntime.setSkip(record)
 	PlayerRuntime.running = true
 	PlayerRuntime.paused = false
 	PlayerRuntime.activeLabel = record.label or ""
@@ -1648,11 +1673,13 @@ local function startPlayback()
 				table.clear(PlayerRuntime.workers)
 				if failed then
 					PlayerRuntime.running = false
+					PlayerRuntime.setSkip(nil)
 					PlayerRuntime.statusText = "Move failed. Replay stopped."
 					break
 				end
 			elseif not executeReplayStep(step, idx, #steps) then
 				PlayerRuntime.running = false
+				PlayerRuntime.setSkip(nil)
 				PlayerRuntime.statusText = "Action failed. Replay stopped."
 				break
 			end
@@ -2870,6 +2897,7 @@ local function handleMatchEnded(isWin: boolean, gameTime: number?)
 		return
 	end
 	MatchState.gameOver = true
+	PlayerRuntime.setSkip(nil)
 	MatchState.inMatch = false
 	MatchState.lastOutcomeWin = isWin
 
@@ -2975,15 +3003,19 @@ table.insert(Connections, ClientSignals.WaveStarted:Connect(function(wave)
 end))
 
 table.insert(Connections, ClientSignals.CanSkip:Connect(function()
-	if Settings.autoFarmEnabled and Settings.autoSkipWave then
-		task.delay(math.max(0.1, Settings.skipDelay), function()
-			if Settings.autoFarmEnabled and Settings.autoSkipWave and not MatchState.gameOver then
-				pcall(function()
-					Net.GameEvent.VoteSkip.Fire()
-				end)
-			end
-		end)
-	end
+	local session, wave = PlayerRuntime.skipSession, MatchState.wave
+	local delay = PlayerRuntime.skipDelayFor(wave)
+	if not delay or session.pending == wave then return end
+	session.pending = wave
+	task.delay(delay, function()
+		if session.pending == wave then session.pending = nil end
+		if session ~= PlayerRuntime.skipSession or wave ~= MatchState.wave then return end
+		if PlayerRuntime.skipDelayFor(wave) then
+			pcall(function()
+				Net.GameEvent.VoteSkip.Fire()
+			end)
+		end
+	end)
 end))
 
 -- Listen to BOTH GameEnding (fires immediately) and GameOver (fires after CalculateGainedTowersAsync)
@@ -4676,7 +4708,19 @@ ImportBtn.MouseButton1Click:Connect(function()
 		notify("Invalid JSON!", THEME.Danger)
 		return
 	end
+	-- Short single-gameplay exports predate per-record settings. A full
+	-- settings backup includes autoSave and keeps its normal restore behavior.
 	if type(decoded.settings) == "table" then
+		local cfg = decoded.settings
+		if cfg.autoSave == nil and type(decoded.gameplays) == "table" then
+			local key, record = next(decoded.gameplays)
+			if type(record) == "table" and type(record.steps) == "table" and not next(decoded.gameplays, key) then
+				if record.settings == nil then
+					record.settings = { autoSkipWave = cfg.autoSkipWave, skipDelay = cfg.skipDelay, stopSkipAtWave = cfg.stopSkipAtWave }
+				end
+				cfg.autoSkipWave, cfg.skipDelay = nil, nil
+			end
+		end
 		for k, v in pairs(DEFAULT_SETTINGS) do
 			if decoded.settings[k] ~= nil and typeof(decoded.settings[k]) == typeof(v) then
 				Settings[k] = decoded.settings[k]
