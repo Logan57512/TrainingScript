@@ -3,6 +3,7 @@
     Designed for AetherTowerDefense.rbxlx (Roblox Studio / Client)
 
     Features:
+    - Lobby Select rechecks and equips the best owned gameplay units (trait bonuses before levels; Crystal for income units)
     - ATD_Gameplays library: username-based role filtering, automatic Saved imports and purple library names
     - Detects the lobby automatically: stage planning, loadout preflight, saved gameplay selection and arming
     - Shares configuration across lobby/matches with a one-shot teleport snapshot and optional auto-loader
@@ -727,6 +728,8 @@ table.insert(Connections, LocalPlayer.OnTeleport:Connect(function(state)
 		return
 	end
 	if state ~= Enum.TeleportState.Started then return end
+	Lobby.loadoutGeneration = (Lobby.loadoutGeneration or 0) + 1
+	Lobby.pendingLoadout = nil
 	local transferred = Lobby.captureHandoff()
 	if Settings.autoLoadOnTeleport and type(Lobby.queueLoader) == "function" and not Lobby.loaderQueued then
 		local ok = pcall(Lobby.queueLoader, [[
@@ -3860,9 +3863,9 @@ if IsLobby then
 		Lobby.status = "Loadout synced. Traits and artifacts come from your owned units."
 		refreshLoadoutCache()
 	end
-	function Lobby.requirements(): { string }
+	function Lobby.requirements(record: any?): { string }
 		local names, seen = {}, {}
-		local rec = getActiveGameplayRecord()
+		local rec = record or getActiveGameplayRecord()
 		if rec and type(rec.steps) == "table" then
 			for _, step in ipairs(rec.steps) do
 				if step.type == "Place" and type(step.towerName) == "string" and not seen[step.towerName] then
@@ -3880,6 +3883,160 @@ if IsLobby then
 			if type(entry) == "table" then names[entry.Name or entry.towerName or ""] = true end
 		end
 		return names
+	end
+	function Lobby.isIncomeUnit(name: string): boolean
+		if string.lower(name) == "orvann" then return true end
+		local cfg = TowerData.ByName[name]
+		for _, stats in pairs(if cfg then cfg.Stats or {} else {}) do
+			if (tonumber(stats.Income) or 0) > 0 then return true end
+			for _, passive in ipairs(stats.Passives or {}) do
+				if passive.Type == "CashPerSecond" or passive.Type == "CashOnHit" then return true end
+			end
+		end
+		return false
+	end
+	function Lobby.copyRank(name: string, owned: any): { number }
+		local traitName = if type(owned.Trait) == "string" then owned.Trait else ""
+		local trait = Lobby.traitData.ByName[traitName]
+		local damage, cooldown, range, income = 0, 0, 0, 0
+		for _, effect in ipairs(if trait then trait.Effects or {} else {}) do
+			local power = tonumber(effect.Power) or 0
+			if effect.Handler == "DamageMultiflier" then damage += power
+			elseif effect.Handler == "CooldownMultiflier" then cooldown += power
+			elseif effect.Handler == "RangeMultiflier" then range += power
+			elseif effect.Handler == "IncomeMultiflier" then income += power end
+		end
+		local farm = Lobby.isIncomeUnit(name)
+		-- Compare the trait on its own before the owned copy's level. Rarity/index
+		-- is not power: Crystal is useful for income, while combat uses damage/CD.
+		return {
+			if farm and traitName == "Crystal" then 1 else 0,
+			if farm then income else 0,
+			(1 + damage) / math.max(0.01, 1 - cooldown), range,
+			math.max(0, tonumber(owned.Lv or owned.Level) or 0),
+			if owned.ArtifactEnabled == true then 1 else 0,
+		}
+	end
+	function Lobby.bestCopy(name: string): any?
+		local best = nil
+		for rawKey, data in pairs(Lobby.owned[name] or {}) do
+			local key = TowerUtils.NormalizeKey(rawKey)
+			if not key or type(data) ~= "table" then continue end
+			local rank = Lobby.copyRank(name, data)
+			local better = best == nil
+			if best then
+				for i, score in ipairs(rank) do
+					if math.abs(score - best.rank[i]) <= 0.000000001 then continue end
+					better = score > best.rank[i]
+					break
+				end
+			end
+			if better then best = { name = name, key = key, rank = rank } end
+		end
+		return best
+	end
+	function Lobby.loadoutPlan(): { any }
+		local plan = {}
+		for slot = 1, 5 do
+			local entry = Lobby.loadout[slot] or Lobby.loadout[tostring(slot)]
+			if type(entry) ~= "table" then continue end
+			local name = entry.Name or entry.towerName
+			local key = TowerUtils.NormalizeKey(entry.Key or entry.towerKey)
+			if type(name) == "string" and key then table.insert(plan, { name = name, key = key }) end
+		end
+		return plan
+	end
+	function Lobby.sameLoadout(plan: { any }): boolean
+		local current = Lobby.loadoutPlan()
+		if #current ~= #plan then return false end
+		for i, entry in ipairs(plan) do
+			if current[i].name ~= entry.name or current[i].key ~= entry.key then return false end
+		end
+		return true
+	end
+	function Lobby.requestCurrent(generation: number): boolean
+		return alive and Lobby.loadoutGeneration == generation
+	end
+	function Lobby.replaceLoadout(plan: { any }, generation: number): boolean
+		if not Lobby.requestCurrent(generation) then return false end
+		local inventory = Lobby.controller("InventoryClient")
+		local ok, result = inventory.UnequipAll():await()
+		if not Lobby.requestCurrent(generation) then return false end
+		assert(ok and result == true, "The server could not unequip the current loadout.")
+		Lobby.sync()
+		if not Lobby.requestCurrent(generation) then return false end
+		assert(#Lobby.loadoutPlan() == 0, "The current loadout did not clear. Sync and try again.")
+		for _, entry in ipairs(plan) do
+			if not Lobby.requestCurrent(generation) then return false end
+			ok, result = inventory.EquipTower(entry.name, entry.key):await()
+			if not Lobby.requestCurrent(generation) then return false end
+			assert(ok and result == true, "Could not equip " .. entry.name .. ". Check slot unlocks in the Units menu.")
+		end
+		Lobby.sync()
+		if not Lobby.requestCurrent(generation) then return false end
+		assert(Lobby.sameLoadout(plan), "The server loadout does not match the requested unit copies.")
+		return true
+	end
+	function Lobby.equipBest(record: any, label: string, generation: number)
+		Lobby.sync()
+		if not Lobby.requestCurrent(generation) then return end
+		local names = Lobby.requirements(record)
+		assert(#names > 0, "This gameplay has no required Place units.")
+		assert(#names <= 5, "This gameplay needs more than five different units.")
+		Lobby.traitData = Lobby.traitData or require(ReplicatedStorage.Settings.Data.TraitData)
+		local plan, missing = {}, {}
+		for _, name in ipairs(names) do
+			local copy = Lobby.bestCopy(name)
+			if copy then table.insert(plan, copy) else table.insert(missing, name) end
+		end
+		-- Validate every unit before touching occupied slots.
+		assert(#missing == 0, "Missing owned units: " .. table.concat(missing, ", "))
+		if not Lobby.requestCurrent(generation) then return end
+		if not Lobby.sameLoadout(plan) then
+			local original = Lobby.loadoutPlan()
+			local ok, err = pcall(Lobby.replaceLoadout, plan, generation)
+			if not Lobby.requestCurrent(generation) then return end
+			if not ok then
+				local restored, restoreError = pcall(function()
+					Lobby.sync()
+					if not Lobby.requestCurrent(generation) then return end
+					if not Lobby.sameLoadout(original) then Lobby.replaceLoadout(original, generation) end
+				end)
+				if not Lobby.requestCurrent(generation) then return end
+				if not restored then warn("[Aether AF Lobby] Loadout restore failed: " .. tostring(restoreError)) end
+				error(tostring(err) .. (if restored then " Previous loadout restored." else " Check your loadout in the Units menu."), 0)
+			end
+		end
+		if not Lobby.requestCurrent(generation) then return end
+		Lobby.status = ("Best owned copies equipped for %s. Traits first, then levels; Crystal for income units."):format(label)
+		notify("Gameplay loadout ready.", THEME.Good)
+	end
+	function Lobby.requestLoadout(record: any, label: string)
+		if not alive then return end
+		Lobby.loadoutGeneration = (Lobby.loadoutGeneration or 0) + 1
+		Lobby.pendingLoadout = { record = record, label = label, generation = Lobby.loadoutGeneration }
+		Lobby.status = "Preparing loadout for " .. label .. "…"
+		if Lobby.loadoutWorker then return end
+		Lobby.loadoutWorker = true
+		task.spawn(function()
+			while alive and Lobby.pendingLoadout do
+				while alive and Lobby.busy do task.wait(0.1) end
+				if not alive or not Lobby.pendingLoadout then break end
+				local request = Lobby.pendingLoadout
+				Lobby.pendingLoadout = nil
+				Lobby.busy = true
+				local ok, err = pcall(Lobby.equipBest, request.record, request.label, request.generation)
+				Lobby.busy = false
+				if not alive then break end
+				if not ok and Lobby.requestCurrent(request.generation) then
+					Lobby.status = tostring(err):gsub("^.-:%d+: ", "")
+					warn("[Aether AF Lobby] " .. tostring(err))
+					notify(Lobby.status:sub(1, 140), THEME.Warn)
+				end
+				if UIHooks.refreshStatus then UIHooks.refreshStatus() end
+			end
+			Lobby.loadoutWorker = false
+		end)
 	end
 	function Lobby.normalizeStage()
 		if not MapData[Settings.lobbyMap] then Settings.lobbyMap = "Chapter 1" end
@@ -3992,44 +4149,14 @@ if IsLobby then
 	sync.Size = UDim2.new(1, 0, 0, 27)
 	sync.LayoutOrder = 3
 	sync.Activated:Connect(function() Lobby.run(Lobby.sync) end)
-	local equip = makeButton(loadoutCard, "EQUIP MISSING GAMEPLAY UNITS", THEME.Card, THEME.Accent)
-	equip.Name = "LobbyEquipMissing"
+	local equip = makeButton(loadoutCard, "EQUIP BEST GAMEPLAY UNITS", THEME.Card, THEME.Accent)
+	equip.Name = "LobbyEquipBest"
 	equip.Size = UDim2.new(1, 0, 0, 27)
 	equip.LayoutOrder = 4
 	equip.Activated:Connect(function()
-		Lobby.run(function()
-			Lobby.sync()
-			if not alive then return end
-			local inventory = Lobby.controller("InventoryClient")
-			local equipped = Lobby.equipped()
-			for _, name in ipairs(Lobby.requirements()) do
-				if not alive then return end
-				if equipped[name] then continue end
-				-- Prefer the recorded copy. Otherwise leave the choice of traits/level
-				-- to the player if several copies are owned; never silently pick one.
-				local preferred, keys = nil, {}
-				local rec = getActiveGameplayRecord()
-				for _, step in ipairs(rec.steps) do
-					if step.type == "Place" and step.towerName == name then preferred = TowerUtils.NormalizeKey(step.towerKey) break end
-				end
-				for rawKey in pairs(Lobby.owned[name] or {}) do
-					local key = TowerUtils.NormalizeKey(rawKey)
-					if key and not table.find(keys, key) then table.insert(keys, key) end
-				end
-				local key = if preferred and table.find(keys, preferred) then preferred else (if #keys == 1 then keys[1] else nil)
-				assert(key, if #keys == 0 then ("You do not own " .. name) else ("Choose a copy of " .. name .. " in the game's Units menu."))
-				local count = 0
-				for _ in pairs(Lobby.loadout) do count += 1 end
-				assert(count < 5, "Loadout is full. Free a slot in the game's Units menu, then sync.")
-				local ok, result = inventory.EquipTower(name, key):await()
-				if not alive then return end
-				assert(ok and result ~= false, "Could not equip " .. name .. ". Check slot unlocks in the Units menu.")
-				Lobby.sync()
-				equipped = Lobby.equipped()
-				assert(equipped[name], "Server did not equip " .. name .. ". Sync and try again.")
-			end
-			Lobby.status = "Required unit names equipped. Check traits, levels and artifacts below."
-		end)
+		local record = getActiveGameplayRecord()
+		if record then Lobby.requestLoadout(record, record.label or "selected gameplay")
+		else notify("Select a saved gameplay first.", THEME.Warn) end
 	end)
 	local units = makeButton(loadoutCard, "OPEN GAME'S UNITS MENU", THEME.Card, THEME.Text)
 	units.Name = "LobbyOpenUnits"
@@ -4070,6 +4197,9 @@ if IsLobby then
 			else "Required unit names equipped. Review traits, levels and team roles before joining."
 		checkLabel.TextColor3 = if rec and not mismatch and Lobby.inventoryReady and #missing == 0 then THEME.Good else THEME.Warn
 		status.Text = if Lobby.busy then "Working…" else Lobby.status
+		if Lobby.savedStatusLabel then
+			Lobby.savedStatusLabel.Text = if Lobby.busy then "Updating lobby setup…" else Lobby.status
+		end
 	end
 	Lobby.run(Lobby.sync)
 end
@@ -4349,6 +4479,14 @@ LibStatusLbl.Name = "ATDGameplaysStatus"
 LibStatusLbl.Size = UDim2.new(1, 0, 0, 28)
 LibStatusLbl.TextWrapped = true
 LibStatusLbl.LayoutOrder = 3
+if IsLobby then
+	Lobby.savedStatusLabel = makeLabel(LibHeaderCard, "", 10, THEME.FontReg, THEME.SubText)
+	Lobby.savedStatusLabel.Name = "SavedLoadoutStatus"
+	Lobby.savedStatusLabel.Size = UDim2.new(1, 0, 0, 0)
+	Lobby.savedStatusLabel.AutomaticSize = Enum.AutomaticSize.Y
+	Lobby.savedStatusLabel.TextWrapped = true
+	Lobby.savedStatusLabel.LayoutOrder = 4
+end
 
 local LibListHolder = Instance.new("Frame")
 LibListHolder.Size = UDim2.new(1, 0, 0, 0)
@@ -4436,6 +4574,8 @@ UIHooks.refreshGameplays = function()
 		infoLbl.Size = UDim2.new(1, 0, 0, 13)
 
 		local selectBtn = makeButton(card, if isSelected then "SELECTED" else "SELECT", if isSelected then THEME.AccentSoft else THEME.Card, THEME.Text)
+		selectBtn.Name = "SelectGameplay"
+		selectBtn:SetAttribute("GameplayLabel", key)
 		selectBtn.Size = UDim2.fromOffset(68, 18)
 		selectBtn.Position = UDim2.new(0, 0, 1, -18)
 		selectBtn.TextSize = 10
@@ -4471,6 +4611,7 @@ UIHooks.refreshGameplays = function()
 				UIHooks.refreshStatus()
 			end
 			notify(("Selected %s"):format(key), THEME.Accent)
+			if IsLobby then Lobby.requestLoadout(rec, key) end
 		end)
 
 		playBtn.MouseButton1Click:Connect(function()
@@ -4484,6 +4625,7 @@ UIHooks.refreshGameplays = function()
 			persistSettings()
 			syncFarmButtons()
 			stopPlayback("Switching")
+			if IsLobby then Lobby.requestLoadout(rec, key) end
 			activateAutoFarmOnStart()
 			selectTab("Farm")
 		end)
