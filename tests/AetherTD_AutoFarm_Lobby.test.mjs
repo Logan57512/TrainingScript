@@ -22,7 +22,7 @@ local function decode(s) assert(jsonStore[s],"Invalid JSON") return clone(jsonSt
 local handoff={} local sharedGlobals={} local passed={}
 local function boot(config)
  config=config or {}
- local calls={modules={},fps={},battle={},party={},equip={},queue={}} local objects={}
+ local calls={modules={},fps={},battle={},party={},equip={},queue={},http={}} local objects={}
  local elapsed=0 local jobs={}
  local function resume(co,...)
   local ok,delay=coroutine.resume(co,...)
@@ -72,7 +72,7 @@ local function boot(config)
  local ui=node("UI",nil,rs)local views=node("Views",nil,ui)node("StageSelectionUI","ModuleScript",views)
  local starter=node("StarterPlayer")local scripts=node("StarterPlayerScripts",nil,starter)
  local workspace=node("Workspace") workspace.CurrentCamera={ViewportSize={X=1280,Y=720},GetPropertyChangedSignal=function()return signal()end}
- local player=node("LocalPlayer")player.UserId=123 local gui=node("PlayerGui",nil,player)
+ local player=node(config.username or "LocalPlayer")player.DisplayName=config.displayName or "Ignored" player.UserId=123 local gui=node("PlayerGui",nil,player)
  if config.settings then player:SetAttribute("AetherTD_AF_Settings",encode(config.settings))end
  if config.gameplays then player:SetAttribute("AetherTD_AF_Gameplays",encode(config.gameplays))end
  local towers={} local inventoryLoadout=clone(config.loadout or {})local owned=clone(config.owned or {})
@@ -112,7 +112,12 @@ local function boot(config)
  else local controllers=node("Controllers",nil,sh)node("PartyController","ModuleScript",controllers)node("InventoryClient","ModuleScript",controllers)end
  local teleport={GetTeleportSetting=function(self,k)return handoff[k]end,SetTeleportSetting=function(self,k,v)handoff[k]=v end}
  local warn=function()end
- local game={IsLoaded=function()return true end,GetService=function(self,k)
+ local game={IsLoaded=function()return true end,HttpGet=function(self,url)
+  table.insert(calls.http,url)
+  if config.httpDelay then task.wait(config.httpDelay)end
+  if config.httpFails then error("Offline")end
+  return "catalog-stub"
+ end,GetService=function(self,k)
   local svc={Players={LocalPlayer=player},ReplicatedStorage=rs,StarterPlayer=starter,UserInputService={InputBegan=signal(),InputChanged=signal(),InputEnded=signal()},
    HttpService={JSONEncode=function(self,t)return encode(t)end,JSONDecode=function(self,s)return decode(s)end},TeleportService=teleport,
    TweenService={Create=function()return {Play=function()end}end},CollectionService={GetTagged=function()return {}end},VirtualUser={CaptureController=function()end,ClickButton2=function()end}}
@@ -130,6 +135,10 @@ local function boot(config)
  local _G=sharedGlobals
  local env={setfpscap=function(v)table.insert(calls.fps,v)end}
  if not config.noQueue then env.queue_on_teleport=function(s)table.insert(calls.queue,s)end end
+ if config.remotePayload then env.loadstring=function(raw)
+  assert(raw=="catalog-stub")
+  return function(mode)assert(mode=="module")return {BuildForUsername=function(name)assert(name==player.Name)return clone(config.remotePayload)end}end
+ end end
  local getfenv=function()return env end
  local Instance={new=function(class)local n=node(class,class)table.insert(objects,n)return n end}
  local Enum=setmetatable({},{__index=function(self,k)local t=setmetatable({},{__index=function(self,n)local e={Name=n}rawset(self,n,e)return e end})rawset(self,k,t)return t end})
@@ -138,7 +147,7 @@ local function boot(config)
  local Vector2={new=function()return {}end}local Font={new=function()return {}end}
  local function start()
 __SOURCE__
-return {settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab}
+return {settings=Settings,lobby=Lobby,isLobby=IsLobby,hooks=UIHooks,cleanup=cleanupAll,recorder=Recorder,tab=selectTab,library=GameplayLibrary,gameplays=Gameplays,import=GameplayLibrary.import}
  end
  local api=start()
  function api.find(n)for _,o in ipairs(objects)do if o.Name==n and not o.Destroyed then return o end end error("Missing object "..n)end
@@ -188,6 +197,53 @@ local saved=decode(f.player:GetAttribute("AetherTD_AF_Settings"))assert(not save
 f.settings.autoFarmEnabled=true f.cleanup(true)f.advance(1)
 assert(decode(f.player:GetAttribute("AetherTD_AF_Settings")).autoFarmEnabled,"Old autosave must not overwrite reload state")
 table.insert(passed,"Recording on initial match entry, ambiguous copies, missing auto-load, teleport failure, party leadership, failed inventory, disarm and reload persistence")
+
+local function payload(role)
+ local prefix=({"I","V","S"})[role]
+ local id="C1E3Idle_P"..role
+ local r=clone(records.C1Normal)r.label=id
+ r._atdLibrary={source="ATD_Gameplays",id=id,playerSlot=role,usernamePrefix=prefix,revision=1}
+ return {schemaVersion=1,source="ATD_Gameplays",playerSlot=role,usernamePrefix=prefix,gameplays={[id]=r}}
+end
+local p1,p2=payload(1),payload(2)
+local localRecords={C1E3Idle_P1=clone(records.C1Normal),MyRecording=clone(records.C1Normal)}
+local g=boot({username="iPlayer",displayName="VDisplay",gameplays=localRecords,settings={fpsCap=25,selectedGameplay="MyRecording"},remotePayload=p1})
+assert(#g.calls.http==1 and g.gameplays.C1E3Idle_P1 and not g.gameplays.C1E3Idle_P1._atdLibrary)
+assert(g.gameplays["C1E3Idle_P1 [Library]"]._atdLibrary.usernamePrefix=="I"and not g.gameplays.C1E3Idle_P2)
+assert(g.settings.fpsCap==25 and g.settings.selectedGameplay=="MyRecording"and not g.settings.autoFarmEnabled)
+local purple=0
+for _,o in ipairs(g.objects)do if not o.Destroyed and o.Name=="GameplayTitle"and o:GetAttribute("LoadedFromATD")then
+ assert(o.TextColor3[1]==190 and o.TextColor3[2]==125 and o.TextColor3[3]==255)purple+=1
+end end
+assert(purple>=1,"Loaded names must be purple")
+local ok=g.import(p2)assert(not ok and not g.gameplays.C1E3Idle_P2)
+local mixed=clone(p1)mixed.gameplays.C1E3Idle_P2=p2.gameplays.C1E3Idle_P2
+ok=g.import(mixed)assert(not ok and not g.gameplays.C1E3Idle_P2,"Mixed-role payload rejected atomically")
+g.library.load()assert(#g.calls.http==2)
+local loaded=0 for _,r in pairs(g.gameplays)do if r._atdLibrary then loaded+=1 end end assert(loaded==1,"Refresh must not duplicate")
+local persisted=decode(g.player:GetAttribute("AetherTD_AF_Gameplays"))
+assert(persisted["C1E3Idle_P1 [Library]"]._atdLibrary and persisted.MyRecording)
+g.cleanup(true)
+local h=boot({username="VPlayer",gameplays=persisted,remotePayload=p2})
+assert(not h.gameplays["C1E3Idle_P1 [Library]"]and h.gameplays.C1E3Idle_P2 and h.gameplays.MyRecording,"Account switch must discard foreign library entries and retain recordings")
+h.settings.autoSave=false h.player.OnTeleport:Fire(h.enum.TeleportState.Started)
+local j=boot({username="VPlayer",remotePayload=p2})
+assert(j.gameplays.C1E3Idle_P2._atdLibrary.usernamePrefix=="V","Purple provenance survives teleport")j.cleanup(false)
+local empty={schemaVersion=1,source="ATD_Gameplays",playerSlot=3,usernamePrefix="S",gameplays={}}
+local k=boot({username="SPlayer",remotePayload=empty})
+assert(next(k.gameplays)==nil and k.library.status:find("no gameplay published"))k.cleanup(false)
+local l=boot({username="Unknown",displayName="IPlayer",remotePayload=p1})
+assert(#l.calls.http==0 and next(l.gameplays)==nil,"Display names must never assign ownership")l.cleanup(false)
+local m=boot({username="IPlayer",gameplays=p1.gameplays,remotePayload=p1,httpFails=true})
+assert(m.gameplays.C1E3Idle_P1 and m.library.status:find("unavailable"),"Network failure must retain existing Saved entries")m.cleanup(false)
+local n=boot({username="IPlayer",remotePayload=p1,httpDelay=.2})
+assert(n.library.loading)n.cleanup(false)n.advance(.3)
+assert(next(n.gameplays)==nil,"A completed download must not import into a closed UI")
+sharedGlobals.__AetherTD_PendingGameplays=p2
+local q=boot({username="VPlayer"})
+assert(q.gameplays.C1E3Idle_P2 and sharedGlobals.__AetherTD_PendingGameplays==nil,"Standalone pending payload imports once")q.cleanup(false)
+table.insert(passed,"Library integration: actual username ownership, automatic download, purple titles, collision preservation, refresh deduplication, foreign/mixed rejection, account switching, persistence/teleport, P3 empty, offline retention, unload cancellation, pending import")
+
 return table.concat(passed,"\n")
 `;
 try {console.log(...await vm.loadstring(harness.replace('__SOURCE__',source),'lobby-regression',true)());}
