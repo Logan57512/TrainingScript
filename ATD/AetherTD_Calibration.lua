@@ -10,6 +10,7 @@ local session = ...
 if type(session) ~= "table" or not session.managed then session = nil end
 local SAMPLE_INTERVAL = 0.05
 local MOVEMENT_INTERVAL = 0.25
+local DETAIL_BYTES = 12 * 1024 * 1024
 local MAX_SECONDS = 7200
 local MAX_BYTES = 48 * 1024 * 1024
 local PAGE_BYTES = 40000
@@ -154,16 +155,26 @@ local function stamp()
 	}
 end
 
+-- Use a single clock per frame. Reserve space for wave boundaries, actions and results.
+local framesDropped, frameBytes = 0, 0
 local function append(kind, data, force)
 	if not recording and not force then return end
 	local entry = stamp()
 	entry.kind = kind
 	entry.sequence = sequence + 1
-	entry.data = clean(data)
+	entry.data = if kind == "enemy_frame" then data else clean(data)
 	local ok, encoded = pcall(HttpService.JSONEncode, HttpService, entry)
 	if not ok then
 		errors[kind] = (errors[kind] or 0) + 1
 		return
+	end
+	if kind == "enemy_frame" then
+		if frameBytes + #encoded + 1 > DETAIL_BYTES then
+			framesDropped += 1
+			frameBytes = DETAIL_BYTES
+			return
+		end
+		frameBytes += #encoded + 1
 	end
 	if not force and bytes + #encoded + 1 > MAX_BYTES then
 		stop("size_limit")
@@ -319,7 +330,7 @@ end
 stop = function(reason)
 	if not recording then return end
 	stopReason = reason
-	append("recorder_stop", {runId = runId, resultSeen = resultSeen == true, reason = reason, maxSampleGap = maxSampleGap, errors = errors}, true)
+	append("recorder_stop", {runId = runId, resultSeen = resultSeen == true, reason = reason, framesDropped = framesDropped, maxSampleGap = maxSampleGap, errors = errors}, true)
 	recording = false
 	for _, connection in ipairs(connections) do connection:Disconnect() end
 	table.clear(connections)
@@ -375,7 +386,10 @@ append("trace_header", {
 	sampleIntervalWallSeconds = SAMPLE_INTERVAL,
 	movementIntervalWallSeconds = MOVEMENT_INTERVAL,
 	maxBytes = MAX_BYTES,
-	tableEncoding = "All payload table keys are strings, including numeric keys.",
+	frameBudgetBytes = DETAIL_BYTES,
+	enemyFrame = "Delta by enemy ID: [path alpha x100000, health, shield, speed]. First observation gives path ID.",
+
+	tableEncoding = "String keys except numeric arrays in enemy_frame.",
 	limitations = {
 		"Times describe client observation and include replication latency.",
 		"Changes between samples can merge. Short-lived actors can be missed.",
@@ -412,11 +426,11 @@ local function watchFolder(folderName, destination)
 		if record then
 			append(folderName == "Enemies" and "enemy_removed" or "summon_removed", {
 				id = record.id or model.Name,
-				lastObserved = record.last,
+				lastObserved = record.last and {health = record.last.health, shield = record.last.shield, speed = record.last.speed, alpha = record.last.alpha / 100000},
 				healthAtRemoval = record.object and record.object.Health,
 				reason = "unresolved",
 			})
-			if record.id then previous["enemy:" .. record.id] = nil end
+
 			destination[model] = nil
 		end
 	end)
@@ -478,6 +492,14 @@ for _, name in ipairs(signalNames) do
 				waveOneClock = stamp().gameClock
 				append("wave_one", {players = #Players:GetPlayers(), startPlayerCount = gameClient.StartPlayerCount})
 			end
+			if name == "EnemyAbilityTriggered" and type(args[1]) == "table" then
+				local enemy, area = args[1], args[3]
+				args[1] = {Id = enemy.Id, Name = enemy.Name, PathId = enemy.PathId, PathAlpha = enemy.PathAlpha}
+				if type(area) == "table" and typeof(area.AreaCFrame) == "CFrame" then
+					args[3] = {AttackType = area.AttackType, Range = area.Range, Width = area.Width,
+						Angle = area.Angle, origin = area.AreaCFrame.Position, facing = area.AreaCFrame.LookVector}
+				end
+			end
 			local values = {}
 			for index = 1, args.n do values[tostring(index)] = clean(args[index]) end
 			append("signal", {name = name, args = values, count = args.n})
@@ -503,7 +525,7 @@ if signals then
 end
 
 observeEnemy = function(model,record,movement)
-	local id = tonumber(string.match(model.Name, "^Enemy_(%d+)$"))
+	local id = record.id or tonumber(string.match(model.Name, "^Enemy_(%d+)$"))
 	local enemy = id and enemyClient.Get(id)
 	if enemy then
 		record.id, record.object = id, enemy
@@ -519,21 +541,39 @@ observeEnemy = function(model,record,movement)
 				append("enemy_definition", definition)
 			end
 		end
+		if not movement or type(enemy.PathAlpha) ~= "number" then return end
+		local alpha = math.round(enemy.PathAlpha * 100000)
+		local hp, shield, speed = enemy.Health, enemy.ShieldHealth or 0, enemy.WalkSpeed
+		if type(hp) ~= "number" or type(speed) ~= "number" then return end
+		local last = record.last
+		if not last or not record.refreshAt or os.clock() >= record.refreshAt or last.alpha ~= alpha or last.health ~= hp or last.shield ~= shield or last.speed ~= speed then
+			record.refreshAt = os.clock() + 0.75
+			movement[tostring(id)] = {alpha, hp, shield, speed}
+			record.last = {alpha = alpha, health = hp, shield = shield, speed = speed}
+		end
+		-- Sample debuff changes only for bosses and late raid threats.
+		if not (enemy.IsBoss or enemy.Name == "Molten Titan" or enemy.Name == "Infernal Knight") then return end
 		local state = {id = id, health = enemy.Health, maxHealth = enemy.MaxHealth,
 			shield = enemy.ShieldHealth, speed = enemy.WalkSpeed, direction = enemy.MoveDirection,
 			attributes = enemy.Attributes, debuffs = enemy.Debuffs, isDead = enemy.IsDead}
-		record.last = clean(state)
-		changed("enemy:" .. id, "enemy_state", state)
-		if movement and model.PrimaryPart then
-			append("enemy_position", {id = id, alpha = enemy.PathAlpha, position = model.PrimaryPart.Position, pathId = enemy.PathId})
+		local debuffs = clean(enemy.Debuffs or {})
+		if not equal(record.debuffs, debuffs) then
+			record.debuffs = debuffs
+			append("enemy_state", state)
 		end
 	end
 end
 
 local function sampleEnemies(movement)
-	for model, record in pairs(trackedEnemies) do observeEnemy(model,record,movement) end
+	local frame = if movement and frameBytes < DETAIL_BYTES then {} else nil
+	if movement and not frame then framesDropped += 1 end
+	for model, record in pairs(trackedEnemies) do
+		if frame or not record.reported then observeEnemy(model,record,frame) end
+	end
+	if frame and next(frame) then append("enemy_frame", frame) end
 end
 
+local stunEnds = {}
 local function sampleTowers()
 	for id, tower in pairs(towerClient.ActiveTowers or {}) do
 		local definition = towerData and towerData.ByName[tower.Name]
@@ -541,13 +581,16 @@ local function sampleTowers()
 			exportedTowerTypes[tower.Name] = true
 			append("tower_definition", definition)
 		end
+		local untilTime = tower.StunEndsAtReal or 0
+		if untilTime > (stunEnds[id] or 0) then
+			stunEnds[id] = untilTime
+			append("tower_stun", {id = id, endsAt = untilTime})
+		end
 		changed("tower:" .. id, "tower_state", {
 			id = id, name = tower.Name, ownedByLocalPlayer = tower.Owner == player,
 			position = tower.Position, level = tower.Level, target = tower.Target,
 			artifact = tower.ArtifactEnabled, unitLevel = tower.UnitLevel, trait = tower.Trait,
 			stats = tower.Stats, buffs = tower.ActiveBuffs or tower.Buffs,
-			stunEndsAtReal = tower.StunEndsAtReal,
-			modelAttributes = tower.Model and tower.Model:GetAttributes(),
 		})
 	end
 end
