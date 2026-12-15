@@ -253,6 +253,7 @@ local DEFAULT_SETTINGS = {
 	bossPlaceMode = "SoldCount", -- "SoldCount" or "MaxAllowed"
 	uiMinimized = false,
 	toggleKey = "RightShift",
+	roundLog = {}, -- newest first: { w = wave, win = bool, t = 2x seconds or nil }
 }
 
 local Settings: { [string]: any } = {}
@@ -675,6 +676,7 @@ local MatchState = {
 	lastOutcomeWin = nil :: boolean?,
 	replayRequestedAt = 0,
 	replayGeneration = 0,
+	startSeen = false, -- wave 1 was observed, so the local clock can estimate round time
 }
 
 local Recorder = {
@@ -741,6 +743,7 @@ local UIHooks = {
 	refreshRecorder = nil :: (() -> ())?,
 	refreshGameplays = nil :: (() -> ())?,
 	refreshBoss = nil :: (() -> ())?,
+	refreshRoundLog = nil :: (() -> ())?,
 	notify = nil :: ((string, Color3?) -> ())?,
 }
 
@@ -2957,12 +2960,39 @@ local function monitorBossEndPath()
 	end
 end
 
+-- Round log: one entry per finished match, newest first, latest 30 kept. Work happens only at match end.
+-- Stored on MatchState to avoid another top-level local (the chunk is near Luau's 200-local limit).
+function MatchState.logRound(isWin: boolean)
+	local log = Settings.roundLog
+	local t = if MatchState.startSeen
+		then math.max(0, getClockNow() - MatchState.matchStartClock) / PlayerRuntime.matchSpeed()
+		else nil
+	local entry = { w = MatchState.wave, win = isWin, t = t }
+	table.insert(log, 1, entry)
+	for _ = 31, #log do table.remove(log) end
+	MatchState.roundPending = entry
+	persistSettings()
+	if UIHooks.refreshRoundLog then UIHooks.refreshRoundLog() end
+end
+
+-- GameOver carries the server's real (speed-adjusted) round time, as shown in game.
+function MatchState.finishRound(realGameTime: any)
+	local entry = MatchState.roundPending
+	MatchState.roundPending = nil
+	if entry and type(realGameTime) == "number" and realGameTime > 0 then
+		entry.t = realGameTime
+		persistSettings()
+		if UIHooks.refreshRoundLog then UIHooks.refreshRoundLog() end
+	end
+end
+
 local function handleMatchEnded(isWin: boolean, gameTime: number?)
 	if MatchState.gameOver then
 		-- Still update recorded baseTime if GameOver arrives after GameEnding with authoritative server gameTime
 		return
 	end
 	MatchState.gameOver = true
+	MatchState.logRound(isWin)
 	PlayerRuntime.setSkip(nil)
 	MatchState.inMatch = false
 	MatchState.lastOutcomeWin = isWin
@@ -3054,6 +3084,7 @@ table.insert(Connections, ClientSignals.WaveStarted:Connect(function(wave)
 	MatchState.lastOutcomeWin = nil
 	if wasZero and wave >= 1 then
 		MatchState.matchStartClock = getClockNow()
+		MatchState.startSeen = true
 		MatchState.waitingForWave1 = false
 		if Recorder.isRecording then
 			Recorder.startClock = MatchState.matchStartClock
@@ -3115,7 +3146,7 @@ table.insert(Connections, ClientSignals.GameEnding:Connect(function(isWin)
 	handleMatchEnded(isWin == true, nil)
 end))
 
-table.insert(Connections, ClientSignals.GameOver:Connect(function(isWin, _coins, _exp, _aether, _gainedTowers, gameTime, _realGameTime)
+table.insert(Connections, ClientSignals.GameOver:Connect(function(isWin, _coins, _exp, _aether, _gainedTowers, gameTime, realGameTime)
 	if not MatchState.gameOver then
 		handleMatchEnded(isWin == true, gameTime)
 	elseif type(gameTime) == "number" and gameTime > 0 then
@@ -3129,6 +3160,7 @@ table.insert(Connections, ClientSignals.GameOver:Connect(function(isWin, _coins,
 			end
 		end
 	end
+	MatchState.finishRound(realGameTime)
 end))
 
 table.insert(Connections, ClientSignals.Restarted:Connect(function()
@@ -3140,6 +3172,7 @@ table.insert(Connections, ClientSignals.Restarted:Connect(function()
 	MatchState.lastOutcomeWin = nil
 	MatchState.replayGeneration += 1
 	MatchState.waitingForWave1 = true
+	MatchState.startSeen = false
 	MatchState.matchStartClock = getClockNow()
 
 	table.clear(BossRuntime.activeBosses)
@@ -3916,6 +3949,72 @@ createCycleRow(FarmAutoCard, "Auto Game Speed", "autoSpeed", {
 	end
 end)
 createToggleRow(FarmAutoCard, "ASAP Playback", "asapPlayback", 8)
+
+-- Round log card: redrawn only when a round finishes or the log is cleared.
+-- Built inside a function so its locals don't count toward the chunk's local limit.
+UIHooks.buildRoundLog = function()
+	local card = createSectionCard(FarmPage, "", 3)
+
+	local head = Instance.new("Frame")
+	head.Size = UDim2.new(1, 0, 0, 16)
+	head.BackgroundTransparency = 1
+	head.LayoutOrder = 1
+	head.Parent = card
+
+	local title = makeLabel(head, "ROUNDS", 10, THEME.FontBold, THEME.Accent)
+	title.Size = UDim2.new(0.6, 0, 1, 0)
+
+	local clearBtn = makeButton(head, "CLEAR", THEME.Card, THEME.SubText)
+	clearBtn.Size = UDim2.fromOffset(44, 16)
+	clearBtn.Position = UDim2.new(1, -44, 0, 0)
+	clearBtn.TextSize = 9
+
+	local box = Instance.new("ScrollingFrame")
+	box.Size = UDim2.new(1, 0, 0, 142) -- about 10 rows; scroll for the rest
+	box.BackgroundTransparency = 1
+	box.BorderSizePixel = 0
+	box.ScrollBarThickness = 3
+	box.ScrollBarImageColor3 = THEME.Stroke
+	box.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	box.CanvasSize = UDim2.new()
+	box.LayoutOrder = 2
+	box.Parent = card
+
+	local body = makeLabel(box, "", 11, Font.fromEnum(Enum.Font.RobotoMono), THEME.Text)
+	body.Size = UDim2.new(1, -6, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+	body.TextYAlignment = Enum.TextYAlignment.Top
+	body.TextTruncate = Enum.TextTruncate.None
+	body.LineHeight = 1.15
+	body.RichText = true
+
+	local WIN = '<font color="#48D484">WIN </font>'
+	local LOSS = '<font color="#EE5662">LOSS</font>'
+
+	UIHooks.refreshRoundLog = function()
+		local log = Settings.roundLog
+		local lines = table.create(#log)
+		for _, e in ipairs(log) do
+			if type(e) == "table" then
+				local t = if type(e.t) == "number" then formatTime(e.t) else "--:--"
+				lines[#lines + 1] = ("W%-3d  %s  %s"):format(tonumber(e.w) or 0, if e.win == true then WIN else LOSS, t)
+			end
+		end
+		body.Text = if #lines > 0 then table.concat(lines, "\n") else '<font color="#9AA6C2">No rounds yet</font>'
+		box.CanvasPosition = Vector2.zero
+	end
+
+	clearBtn.MouseButton1Click:Connect(function()
+		table.clear(Settings.roundLog)
+		MatchState.roundPending = nil
+		persistSettings()
+		UIHooks.refreshRoundLog()
+	end)
+
+	UIHooks.refreshRoundLog()
+end
+UIHooks.buildRoundLog()
+UIHooks.buildRoundLog = nil
 
 -- ────────────────────────────────────────────────────────────────────
 -- TAB 2: RECORD
