@@ -4970,6 +4970,7 @@ createCycleRow(TimingSetCard, "Auto Ready Delay", "readyDelay", {
 	{ label = "3.0s", value = 3.0 },
 }, 1)
 createCycleRow(TimingSetCard, "Auto Skip Delay (2×)", "skipDelay", {
+	{ label = "0.1s", value = 0.1 },
 	{ label = "0.2s", value = 0.2 },
 	{ label = "0.5s", value = 0.5 },
 	{ label = "1.0s", value = 1.0 },
