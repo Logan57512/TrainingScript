@@ -2,6 +2,10 @@
 
 [AutoFarm](AetherTD_AutoFarm.lua) · [Lobby and loadout guide](AetherTD_AutoFarm_Lobby.md) · [Saved gameplays](ATD_Gameplays.md) · [Calibration launcher](Run_ATD_Calibration.lua)
 
+## Load AutoFarm
+
+Use [the AutoFarm script](https://raw.githubusercontent.com/Logan57512/TrainingScript/refs/heads/main/ATD/AetherTD_AutoFarm.lua) in this folder. The two old root URLs have been retired. In Saved, choose **Load / Refresh My Gameplays** to update the [role-specific catalog](ATD_Gameplays.md). RaidNormal3 uses Kitsune Samurai on P2 and Fantasy Galahad on P3.
+
 ## Calibrate a saved gameplay
 
 1. Open AutoFarm. In **Saved**, use **Select** for your gameplay. Leave Auto Farm off. Keep the UI open if autosave is off.
