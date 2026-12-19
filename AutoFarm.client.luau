@@ -6,7 +6,8 @@
 -- Disable other autoplay scripts before use. The existing game server must
 -- supply PlayerData, the map and gameplay remotes. Without the save helper,
 -- use Settings > Export / Import to transfer JSON manually.
--- AI fills the equipped unit limits first. Replay mode follows recorded actions.
+-- AIBack favors 80–90% of each route. AIFront favors 10–20% from the entrance.
+-- Both fill unit limits before upgrading. Hybrid falls back to AIBack after replay.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local function detectPlaceRole(): string?
@@ -82,6 +83,14 @@ local function deepCopy(v: any): any
 	return out
 end
 
+local FARM_MODES = { "AIBack", "AIFront", "HYBRID", "REPLAY" }
+local function normalizeFarmMode(settings: any)
+	-- The original "AI" used the exit band. Preserve that behavior on load and import.
+	if settings.FarmMode ~= nil and not table.find(FARM_MODES, settings.FarmMode) then
+		settings.FarmMode = "AIBack"
+	end
+end
+
 local function openStore(defaults: any, misc: Instance)
 	local http = game:GetService("HttpService")
 	local key = "FNTD_AutoFarm_Store_v1"
@@ -146,6 +155,7 @@ local function openStore(defaults: any, misc: Instance)
 	for k, v in pairs(defaults) do
 		if type(settings[k]) ~= type(v) then settings[k] = v end
 	end
+	normalizeFarmMode(settings)
 	settings.Enabled = if type(settings[enabledKey]) == "boolean" then settings[enabledKey] else defaults.Enabled
 
 	local function exportJSON(): string
@@ -207,6 +217,7 @@ local function openStore(defaults: any, misc: Instance)
 		if not ok or type(data) ~= "table" or type(data.settings) ~= "table"
 			or type(data.recordings or {}) ~= "table" then return false, "Invalid JSON" end
 		merge(data, true)
+		normalizeFarmMode(settings)
 		if type(settings[enabledKey]) == "boolean" then settings.Enabled = settings[enabledKey] end
 		saveNow(true)
 		return true, "Imported successfully"
@@ -1599,7 +1610,7 @@ local function loadGameAutoFarm()
 		Enabled = true,
 		AutoSave = true,
 		AntiAFK = true,
-		FarmMode = "AI", -- "REPLAY" | "AI" | "HYBRID" (Replay -> AI handoff)
+		FarmMode = "AIBack",
 		Strategy = "BEST_COINS", -- "BEST_COINS" | "ADVANCE" | "ENDLESS" | "SELECTED"
 		SelectedStageKey = "1_1",
 		SelectedDiff = 1,
@@ -2405,7 +2416,7 @@ local function loadGameAutoFarm()
 		for _, lane in ipairs(paths:GetChildren()) do
 			local ok, path = pcall(EnemyPath.Get, lane)
 			if not ok or not path or path.total <= 0 then continue end
-			-- Multiples of 20 include 80%, 85% and 90% even on short lanes.
+			-- Multiples of 20 include both bands and their midpoints even on short lanes.
 			local steps = math.clamp(math.ceil(path.total / 60) * 20, 20, 160)
 			for i = 0, steps do
 				local progress = i / steps
@@ -2427,6 +2438,10 @@ local function loadGameAutoFarm()
 		end
 		dirtyMap = false
 		return #spots > 0 and #samples > 0
+	end
+
+	local function isAIMode(): boolean
+		return CONFIG.FarmMode == "AIBack" or CONFIG.FarmMode == "AIFront"
 	end
 
 	local function findBestPlacement(m: TeamMember, owned: {Instance}): (CFrame?, Vector3?)
@@ -2462,6 +2477,11 @@ local function loadGameAutoFarm()
 			return true
 		end
 		local now, blocked = os.clock(), rejected[m.name]
+		-- Read the mode on each placement so changes also work on a cached map.
+		local front = CONFIG.FarmMode == "AIFront"
+		local low = if front then 0.10 else 0.80
+		local high = if front then 0.20 else 0.90
+		local center = (low + high) / 2
 		local range2 = stats.range^2
 		local best, bestScore = nil, -math.huge
 		for _, pos in ipairs(spots) do
@@ -2474,7 +2494,7 @@ local function loadGameAutoFarm()
 				if d2 < nearest then nearest, progress = d2, sample.progress end
 				if d2 <= range2 then
 					coverage += 1
-					if sample.progress >= 0.8 and sample.progress <= 0.9 then band += 1 end
+					if sample.progress >= low and sample.progress <= high then band += 1 end
 				end
 			end
 			local buffs = 0
@@ -2482,10 +2502,10 @@ local function loadGameAutoFarm()
 				if (ally - pos).Magnitude <= stats.range then buffs += 1 end
 			end
 			if (m.isSupport and buffs == 0) or (not m.isSupport and coverage == 0) then continue end
-			-- Prefer a legal site beside the exit band. If it fills, favor
+			-- Prefer a legal site beside the selected band. If it fills, favor
 			-- sites that still cover the band, then other reachable bends.
-			local tier = if progress >= 0.8 and progress <= 0.9 then 2 elseif band > 0 then 1 else 0
-			local score = (buffs * 3 + tier) * (#samples * 4 + 1) + coverage + 2 * band - math.abs(progress - 0.85)
+			local tier = if progress >= low and progress <= high then 2 elseif band > 0 then 1 else 0
+			local score = (buffs * 3 + tier) * (#samples * 4 + 1) + coverage + 2 * band - math.abs(progress - center)
 			if score > bestScore then best, bestScore = pos, score end
 		end
 		if not best then return nil, nil end
@@ -2512,7 +2532,7 @@ local function loadGameAutoFarm()
 		runtime.replaySlotInst = {}
 		runtime.replayFinished = false
 		runtime.replayWaitingCash = false
-		if CONFIG.FarmMode == "AI" then
+		if isAIMode() then
 			runtime.replayActive = false
 			return
 		end
@@ -3401,12 +3421,18 @@ local function loadGameAutoFarm()
 		refreshMasterBtn = rMaster
 
 		-- Farm Mode Cycle
-		local modeBtn = makeButton(pFarm, "Farm Mode: " .. CONFIG.FarmMode, Color3.fromRGB(48, 62, 92), 28)
-		local modes = { "HYBRID", "REPLAY", "AI" }
-		modeBtn.MouseButton1Click:Connect(function()
-			local idx = table.find(modes, CONFIG.FarmMode) or 1
-			CONFIG.FarmMode = modes[(idx % #modes) + 1]
-			modeBtn.Text = "Farm Mode: " .. CONFIG.FarmMode
+		local function modeLabel(): string
+			if CONFIG.FarmMode == "AIFront" then return "AIFront • 10–20% from entrance" end
+			if CONFIG.FarmMode == "AIBack" then return "AIBack • 10–20% before exit" end
+			return "Farm Mode: " .. CONFIG.FarmMode
+		end
+		local modeBtn = makeButton(pFarm, modeLabel(), Color3.fromRGB(48, 62, 92), 28)
+		modeBtn.Activated:Connect(function()
+			local idx = table.find(FARM_MODES, CONFIG.FarmMode) or 0
+			CONFIG.FarmMode = FARM_MODES[idx % #FARM_MODES + 1]
+			modeBtn.Text = modeLabel()
+			prepareReplayForMatch()
+			if isAIMode() then runtime.statusText = modeBtn.Text end
 			markDirty()
 		end)
 
@@ -3726,7 +3752,12 @@ local function loadGameAutoFarm()
 			saveLbl.Text = "Exported JSON (" .. #ioBox.Text .. " chars)"
 		end)
 		impBtn.MouseButton1Click:Connect(function()
+			local previousMode = CONFIG.FarmMode
 			local ok, msg = importAllJSON(ioBox.Text)
+			if ok and previousMode ~= CONFIG.FarmMode then
+				modeBtn.Text = modeLabel()
+				prepareReplayForMatch()
+			end
 			saveLbl.Text = msg
 			saveLbl.TextColor3 = ok and THEME.Green or THEME.Red
 			rebuildRecList()
@@ -3736,6 +3767,7 @@ local function loadGameAutoFarm()
 		local resetBtn = makeButton(pSet, "Reset Settings To Defaults", Color3.fromRGB(110, 44, 52), 26)
 		resetBtn.MouseButton1Click:Connect(function()
 			for k, v in pairs(DEFAULT_SETTINGS) do CONFIG[k] = deepCopy(v) end
+			prepareReplayForMatch()
 			saveNow()
 			buildUI()
 		end)
@@ -3823,11 +3855,11 @@ local function loadGameAutoFarm()
 
 			-- Run Replay if active, else Smart AI (or Hybrid handoff when recording finishes!)
 			local handledByReplay = false
-			if runtime.replayActive and not runtime.replayFinished and CONFIG.FarmMode ~= "AI" then
+			if runtime.replayActive and not runtime.replayFinished and not isAIMode() then
 				handledByReplay = stepReplay()
 			end
 
-			if not handledByReplay and (CONFIG.FarmMode == "AI" or (CONFIG.FarmMode == "HYBRID" and (not runtime.replayActive or runtime.replayFinished))) then
+			if not handledByReplay and (isAIMode() or (CONFIG.FarmMode == "HYBRID" and (not runtime.replayActive or runtime.replayFinished))) then
 				if os.clock() - runtime.lastActionAt >= CONFIG.ActionDebounce then
 					runSmartAIDecision()
 				end
