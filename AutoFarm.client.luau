@@ -1167,7 +1167,26 @@ local function loadLobbyAutoFarm()
 		return nil
 	end
 
+	local function isInElevator(): boolean
+		local exitGui = PlayerGui:FindFirstChild("ElevatorExit")
+		local btn = exitGui and exitGui:FindFirstChild("ElevatorExitButton")
+		return btn ~= nil and btn:IsA("GuiObject") and btn.Visible == true
+	end
+
+	local function getElevatorCount(m: Model): number
+		for _, d in ipairs(m:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text:match("^%d+/%d+$") then
+				return tonumber(d.Text:match("^(%d+)/")) or 0
+			end
+		end
+		return 0
+	end
+
 	local function queueSolo(wantEndless: boolean): boolean
+		if isInElevator() then
+			runtime.statusText = "In elevator: waiting for countdown..."
+			return true
+		end
 		flushBeforeTravel()
 		local elev = findEmptySoloElevator(wantEndless)
 		if not elev then
@@ -1175,14 +1194,73 @@ local function loadLobbyAutoFarm()
 			return false
 		end
 		local floor = elev:FindFirstChild("Elevator") and elev.Elevator:FindFirstChild("Floor")
-		if not floor or not floor:IsA("BasePart") then return false end
+		local multi = elev:FindFirstChild("Multipart", true)
+		local invis = elev:FindFirstChild("Invis", true)
 		local char = LocalPlayer.Character
 		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp or not hrp:IsA("BasePart") then return false end
-		hrp.CFrame = floor.CFrame + Vector3.new(0, 3.2, 0)
-		runtime.queuedElevator = elev.Name
-		runtime.statusText = "Queued solo: " .. elev.Name
-		return true
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not (floor and floor:IsA("BasePart") and hrp and hrp:IsA("BasePart") and hum) then
+			return false
+		end
+
+		-- Teleport in front of the invisible door trigger (Multipart) and walk straight in so Touched fires.
+		local trigger: BasePart = (multi and multi:IsA("BasePart") and multi)
+			or (invis and invis:IsA("BasePart") and invis)
+			or floor
+		local flatDir = Vector3.new(floor.Position.X - trigger.Position.X, 0, floor.Position.Z - trigger.Position.Z)
+		local unit = if flatDir.Magnitude > 0.01 then flatDir.Unit else Vector3.new(0, 0, 1)
+		local standY = math.max(floor.Position.Y + 3.0, trigger.Position.Y - 0.5)
+		local inFront = Vector3.new(trigger.Position.X - unit.X * 4.5, standY, trigger.Position.Z - unit.Z * 4.5)
+		local insideTarget = Vector3.new(trigger.Position.X + unit.X * 1.2, standY, trigger.Position.Z + unit.Z * 1.2)
+
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = CFrame.lookAt(inFront, insideTarget)
+		runtime.statusText = "Walking into " .. elev.Name .. "..."
+		hum:MoveTo(insideTarget)
+
+		-- Wait up to 2.2s for the server to register entry (ElevatorExit button or 1/1 counter).
+		local joined = false
+		local deadline = os.clock() + 2.2
+		while os.clock() < deadline do
+			if isInElevator() or getElevatorCount(elev) > 0 then
+				joined = true
+				break
+			end
+			if (hrp.Position - insideTarget).Magnitude > 1.0 then
+				hum:MoveTo(insideTarget)
+			end
+			task.wait(0.1)
+		end
+
+		-- Fallback: place directly inside the Multipart trigger box so physics Touched triggers.
+		if not joined then
+			local env: any = getfenv()
+			if type(env.firetouchinterest) == "function" then
+				pcall(env.firetouchinterest, hrp, trigger, 0)
+				task.wait(0.05)
+				pcall(env.firetouchinterest, hrp, trigger, 1)
+			end
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.CFrame = CFrame.lookAt(Vector3.new(trigger.Position.X, standY, trigger.Position.Z), Vector3.new(floor.Position.X, standY, floor.Position.Z))
+			hum:MoveTo(Vector3.new(floor.Position.X, standY, floor.Position.Z))
+			local d2 = os.clock() + 1.2
+			while os.clock() < d2 do
+				if isInElevator() or getElevatorCount(elev) > 0 then
+					joined = true
+					break
+				end
+				task.wait(0.1)
+			end
+		end
+
+		hum:MoveTo(hrp.Position)
+		if joined then
+			runtime.queuedElevator = elev.Name
+			runtime.statusText = "Queued solo: " .. elev.Name
+			return true
+		end
+		runtime.statusText = "Door touch missed (" .. elev.Name .. "), retrying..."
+		return false
 	end
 
 	local function runFullPrepCycle(queueAfter: boolean)
