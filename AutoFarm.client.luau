@@ -247,7 +247,7 @@ local function openStore(defaults: any, misc: Instance)
 	-- master switch start the lobby's spending/queue loop (or vice versa).
 	local settings = root.settings
 	local enabledKey = if PLACE_ROLE == "Lobby" then "LobbyEnabled" else "GameEnabled"
-	local hook = if files then nil else misc:WaitForChild("AutoFarmStore", 5)
+	local hook = if files then nil else misc:FindFirstChild("AutoFarmStore")
 	local status = "Session only • no save server"
 	local connected = false
 	local function merge(data: any, importing: boolean)
@@ -3184,7 +3184,33 @@ local function loadGameAutoFarm()
 
 	local function tryAutoVote()
 		if not CONFIG.AutoVote or runtime.votedThisMatch or WaveVal.Value >= 1 then return end
-		recomputeRecommendations()
+		-- Fast path: SELECTED / ENDLESS don't need playerData or a full stage simulation to vote.
+		if CONFIG.Strategy == "SELECTED" and not EndlessVal.Value then
+			local gid, nStr = string.match(tostring(CONFIG.SelectedStageKey), "^([^_]+)_(%d+)$")
+			local night = tonumber(nStr)
+			if gid and gid ~= "99" and night then
+				runtime.votedThisMatch = true
+				runtime.currentGameId = gid
+				runtime.currentNight = night
+				runtime.currentDiff = tonumber(CONFIG.SelectedDiff) or 1
+				runtime.currentMode = "Story"
+				MainRemotes.Vote:FireServer(runtime.currentGameId, runtime.currentNight, runtime.currentDiff)
+				runtime.statusText = "Voted " .. currentLabel()
+				return
+			end
+		elseif EndlessVal.Value then
+			local endNight = tonumber(string.match(tostring(CONFIG.SelectedStageKey), "^99_(%d+)$")) or 1
+			runtime.votedThisMatch = true
+			runtime.currentGameId = "99"
+			runtime.currentNight = endNight
+			runtime.currentDiff = 1
+			runtime.currentMode = "Endless"
+			MainRemotes.Vote:FireServer("99", endNight, 1)
+			runtime.statusText = "Voted " .. currentLabel()
+			return
+		end
+		if not playerData then return end
+		if #runtime.allEvals == 0 then recomputeRecommendations() end
 		local target: any = nil
 		if CONFIG.Strategy == "BEST_COINS" then
 			target = runtime.bestRec
@@ -4079,9 +4105,10 @@ local function loadGameAutoFarm()
 	-- Startup & Main Control Loop
 	--------------------------------------------------------------------------------
 	buildUI()
-	recomputeRecommendations()
+	if #runtime.allEvals == 0 then recomputeRecommendations() end
 	if CONFIG.LowGFX then applyLowGFX(true) end
 	if (tonumber(CONFIG.FPSCap) or 0) > 0 then applyFpsCap(CONFIG.FPSCap) end
+	if CONFIG.Enabled then tryAutoVote() end
 	if WaveVal.Value >= 1 and not runtime.matchStartGT then
 		runtime.matchStartGT = GameSpeed.Now()
 		runtime.matchActive = true
@@ -4125,6 +4152,10 @@ local function loadGameAutoFarm()
 		local lastTargetTick = 0
 		local lastEvalTick = 0
 		while true do
+			if CONFIG.Enabled and not runtime.matchEnded then
+				tryAutoVote()
+				tryAutoSpeed()
+			end
 			task.wait(CONFIG.DecisionInterval)
 			if runtime.matchEnded or not playerData then continue end
 			calibrateFromEnemies()
