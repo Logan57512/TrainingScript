@@ -1,11 +1,9 @@
 --!strict
 -- Five Nights TD • unified lobby and match client
--- Install this LocalScript in StarterPlayerScripts in both places.
--- Install AutoFarmStore.server.luau in ServerScriptService for cross-session saves.
--- Both places must be in the same published experience for shared saves.
--- Disable other autoplay scripts before use. The existing game server must
--- supply PlayerData, the map and gameplay remotes. Without the save helper,
--- use Settings > Export / Import to transfer JSON manually.
+-- Clients with local file support save per account in their workspace.
+-- In standard Roblox use StarterPlayerScripts and install AutoFarmStore.server.luau
+-- in ServerScriptService in both places of the same published experience.
+-- Otherwise Settings > Export / Import provides manual JSON transfer.
 -- AIBack favors 80–90% of each route. AIFront favors 10–20% from the entrance.
 -- Both fill unit limits before upgrading. Hybrid falls back to AIBack after replay.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -93,7 +91,14 @@ end
 
 local function openStore(defaults: any, misc: Instance)
 	local http = game:GetService("HttpService")
-	local key = "FNTD_AutoFarm_Store_v1"
+	local userId = tostring(game:GetService("Players").LocalPlayer.UserId)
+	local key = "FNTD_AutoFarm_Store_v1_" .. userId
+	local env: any = getfenv()
+	local read, write, exists = env.readfile, env.writefile, env.isfile
+	local files = type(read) == "function" and type(write) == "function"
+	local path = "FNTD_AutoFarm_" .. userId .. ".json"
+	local backup = "FNTD_AutoFarm_" .. userId .. ".backup.json"
+	local verified: string? = nil
 	local root: any = (shared :: any)[key]
 	if type(root) ~= "table" then root = {} end
 	if type(root.settings) ~= "table" then root.settings = {} end
@@ -107,7 +112,7 @@ local function openStore(defaults: any, misc: Instance)
 	-- master switch start the lobby's spending/queue loop (or vice versa).
 	local settings = root.settings
 	local enabledKey = if PLACE_ROLE == "Lobby" then "LobbyEnabled" else "GameEnabled"
-	local hook = misc:WaitForChild("AutoFarmStore", 2)
+	local hook = if files then nil else misc:WaitForChild("AutoFarmStore", 5)
 	local status = "Session only • no save server"
 	local connected = false
 	local function merge(data: any, importing: boolean)
@@ -134,7 +139,38 @@ local function openStore(defaults: any, misc: Instance)
 		end
 		if not importing or data.activeRecordingId ~= nil then root.activeRecordingId = data.activeRecordingId end
 	end
-	if hook and hook:IsA("RemoteFunction") then
+	local function readConfig(name: string)
+		if type(exists) == "function" then
+			local ok, found = pcall(exists, name)
+			if not ok then return "error" end
+			if not found then return "missing" end
+		end
+		local ok, raw = pcall(read, name)
+		if not ok or type(raw) ~= "string" then
+			return if type(exists) == "function" then "error" else "unknown"
+		end
+		local decoded, data = pcall(http.JSONDecode, http, raw)
+		if not decoded or type(data) ~= "table" or type(data.settings) ~= "table"
+			or type(data.recordings or {}) ~= "table" then return "error" end
+		merge(data, false)
+		verified = raw
+		return "loaded"
+	end
+	if files then
+		local primary = readConfig(path)
+		if primary == "loaded" then
+			connected, status = true, "Loaded local settings"
+		else
+			local fallback = readConfig(backup)
+			if fallback == "loaded" then
+				connected, status = true, "Restored local backup"
+			elseif primary == "error" or fallback == "error" then
+				status = "Local read failed • files protected"
+			else
+				connected, status = true, "Local save ready"
+			end
+		end
+	elseif hook and hook:IsA("RemoteFunction") then
 		local done, response = false, nil :: any
 		task.spawn(function()
 			local ok, raw = pcall(hook.InvokeServer, hook, "Load")
@@ -168,6 +204,11 @@ local function openStore(defaults: any, misc: Instance)
 	-- Serialize writes. A change during a save schedules the newest snapshot next.
 	local pending, saving = false, false
 	local lastPayload: string? = nil
+	local savedStatus = if files then "Saved locally • verified" else "Saved to cloud"
+	local function writeVerified(name: string, payload: string)
+		write(name, payload)
+		assert(read(name) == payload, "Local file verification failed")
+	end
 	local function saveNow(force: boolean?)
 		settings[enabledKey] = settings.Enabled
 		if not connected or (not force and not settings.AutoSave) then return end
@@ -179,11 +220,25 @@ local function openStore(defaults: any, misc: Instance)
 				pending = false
 				status = "Saving…"
 				local ok, payload = pcall(exportJSON)
-				if not ok or #payload > 1500000 then
+				if not ok or (not files and #payload > 1500000) then
 					status = "Save too large • export and trim recordings"
 					break
 				end
-				if payload == lastPayload then status = "Saved to cloud"; continue end
+				if payload == lastPayload and not files then status = savedStatus; continue end
+				if files then
+					local success, reason = pcall(function()
+						if verified and verified ~= payload then writeVerified(backup, verified) end
+						writeVerified(path, payload)
+					end)
+					if success then
+						verified = payload
+						status = savedStatus
+					else
+						status = "Local save failed • export a backup"
+						warn("[AutoFarm] Could not verify settings", reason)
+					end
+					continue
+				end
 				local saved = false
 				for attempt = 1, 3 do
 					local sent, accepted = pcall(function()
@@ -193,7 +248,7 @@ local function openStore(defaults: any, misc: Instance)
 					if pending or attempt == 3 then break end
 					task.wait(attempt * 2)
 				end
-				status = if saved then "Saved to cloud" else "Save failed • export a backup"
+				status = if saved then savedStatus else "Save failed • export a backup"
 			end
 			saving = false
 		end)
@@ -206,6 +261,7 @@ local function openStore(defaults: any, misc: Instance)
 	local scheduled = false
 	local function markDirty()
 		if scheduled or not settings.AutoSave then return end
+		if files then saveNow(); return end
 		scheduled = true
 		task.delay(0.35, function()
 			scheduled = false
@@ -1398,6 +1454,8 @@ local function loadLobbyAutoFarm()
 		local pSet = pages.Settings
 		makeToggleRow(pSet, "Auto-Save Settings & Recordings", function() return CONFIG.AutoSave end, function(v) CONFIG.AutoSave = v; if not v then saveNow(true) end end)
 		makeToggleRow(pSet, "Anti-AFK Protection", function() return CONFIG.AntiAFK end, function(v) CONFIG.AntiAFK = v end)
+		local saveButton = makeButton(pSet, "Save settings now", THEME.Accent2, 26)
+		saveButton.Activated:Connect(function() saveNow(true) end)
 		local saveLbl = makeLabel(pSet, saveStatus(), 11, THEME.Green, false)
 		saveLbl.Size = UDim2.new(1, 0, 0, 18)
 
@@ -1464,7 +1522,7 @@ local function loadLobbyAutoFarm()
 		impB.MouseButton1Click:Connect(function()
 			local ok, msg = importAllJSON(ioBox.Text)
 			saveLbl.Text = msg; saveLbl.TextColor3 = ok and THEME.Green or THEME.Red
-			rebuildRecList(); rebuildBestList()
+			if ok then buildUI() end
 		end)
 
 		local resetBtn = makeButton(pSet, "Reset Settings To Defaults", Color3.fromRGB(110, 44, 52), 26)
@@ -3719,6 +3777,8 @@ local function loadGameAutoFarm()
 		local pSet = pages.Settings
 		makeToggleRow(pSet, "Auto-Save Settings & Recordings", function() return CONFIG.AutoSave end, function(v) CONFIG.AutoSave = v; if not v then saveNow(true) end end)
 		makeToggleRow(pSet, "Anti-AFK Protection", function() return CONFIG.AntiAFK end, function(v) CONFIG.AntiAFK = v end)
+		local saveButton = makeButton(pSet, "Save settings now", THEME.Accent2, 26)
+		saveButton.Activated:Connect(function() saveNow(true) end)
 		local saveLbl = makeLabel(pSet, saveStatus(), 11, THEME.Green, false)
 		saveLbl.Size = UDim2.new(1, 0, 0, 20)
 
@@ -3760,8 +3820,7 @@ local function loadGameAutoFarm()
 			end
 			saveLbl.Text = msg
 			saveLbl.TextColor3 = ok and THEME.Green or THEME.Red
-			rebuildRecList()
-			rebuildBestList()
+			if ok then buildUI() end
 		end)
 
 		local resetBtn = makeButton(pSet, "Reset Settings To Defaults", Color3.fromRGB(110, 44, 52), 26)
