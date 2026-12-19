@@ -2443,6 +2443,11 @@ local function loadGameAutoFarm()
 
 	-- One progress scale per lane. EnemyPath.At takes distance in studs.
 	local spots: {Vector3} = {}
+	local spotDist: {number} = {}
+	local spotProg: {number} = {}
+	local baseEdgeDist = 3.25
+	local LAYER1_MAX_DEPTH = 1.65 -- Row 1 against path edge (~3.3-5.0 studs from path center on standard lanes)
+	local LAYER2_MAX_DEPTH = 3.80 -- Row 2 directly behind Row 1 (~5.0-7.2 studs); >3.80 is Layer 3+
 	local samples: {{pos: Vector3, progress: number}} = {}
 	local cachedMap: Instance? = nil
 	local mapConnections: {RBXScriptConnection} = {}
@@ -2468,6 +2473,8 @@ local function loadGameAutoFarm()
 		if not map then return false end
 		if not dirtyMap then return #spots > 0 and #samples > 0 end
 		table.clear(spots)
+		table.clear(spotDist)
+		table.clear(spotProg)
 		table.clear(samples)
 		local paths, area = map:FindFirstChild("Paths"), map:FindFirstChild("TowerArea")
 		if not paths or not area then return false end
@@ -2494,12 +2501,52 @@ local function loadGameAutoFarm()
 				end
 			end
 		end
+		-- Precompute nearest path distance & progress for each spot and calibrate base edge distance (p5).
+		local sortedDists: {number} = {}
+		for i, pos in ipairs(spots) do
+			local nearestD2, progress = math.huge, 0
+			for _, sample in ipairs(samples) do
+				local dx, dz = pos.X - sample.pos.X, pos.Z - sample.pos.Z
+				local d2 = dx*dx + dz*dz
+				if d2 < nearestD2 then nearestD2, progress = d2, sample.progress end
+			end
+			local nd = math.sqrt(nearestD2)
+			spotDist[i] = nd
+			spotProg[i] = progress
+			table.insert(sortedDists, nd)
+		end
+		if #sortedDists > 0 then
+			table.sort(sortedDists)
+			local p5 = sortedDists[math.max(1, math.floor(#sortedDists * 0.05))]
+			baseEdgeDist = math.clamp(p5, 2.0, 6.0)
+		else
+			baseEdgeDist = 3.25
+		end
 		dirtyMap = false
 		return #spots > 0 and #samples > 0
 	end
 
 	local function isAIMode(): boolean
 		return CONFIG.FarmMode == "AIBack" or CONFIG.FarmMode == "AIFront"
+	end
+
+	-- Maps path progress [0..1] to 10%-by-10% band rank:
+	--   AIFront: 10-20% (0), 20-30% (1), ..., 80-90% (7), edges 0-10% / 90-100% (8)
+	--   AIBack:  80-90% (0), 70-80% (1), ..., 10-20% (7), edges 90-100% / 0-10% (8)
+	local function getBandRankAndCenter(progress: number, front: boolean): (number, number)
+		local p = math.clamp(progress, 0, 1)
+		if p < 0.10 then
+			return 8, 0.05
+		elseif p > 0.90 then
+			return 8, 0.95
+		end
+		-- Clamped bucket 1..8 representing [0.1,0.2) .. [0.8,0.9]
+		local b = math.clamp(math.floor(p * 10), 1, 8)
+		if front then
+			return b - 1, (b + 0.5) / 10
+		else
+			return 8 - b, (b + 0.5) / 10
+		end
 	end
 
 	local function findBestPlacement(m: TeamMember, owned: {Instance}): (CFrame?, Vector3?)
@@ -2537,22 +2584,34 @@ local function loadGameAutoFarm()
 		local now, blocked = os.clock(), rejected[m.name]
 		-- Read the mode on each placement so changes also work on a cached map.
 		local front = CONFIG.FarmMode == "AIFront"
-		local low = if front then 0.10 else 0.80
-		local high = if front then 0.20 else 0.90
-		local center = (low + high) / 2
+		local bandLow = if front then 0.10 else 0.80
+		local bandHigh = if front then 0.20 else 0.90
 		local range2 = stats.range^2
-		local best, bestScore = nil, -math.huge
-		for _, pos in ipairs(spots) do
+
+		local best: Vector3? = nil
+		local bestTwoLayer = -1
+		local bestBuffs = -1
+		local bestBandRank = math.huge
+		local bestLayer = math.huge
+		local bestCoverage = -1
+		local bestBandCov = -1
+		local bestCenterDist = math.huge
+
+		for i, pos in ipairs(spots) do
 			if blocked and (blocked[pos] or 0) > now then continue end
 			if not clear(pos) then continue end
-			local coverage, band, nearest, progress = 0, 0, math.huge, 0
+			local progress = spotProg[i] or 0
+			local depth = (spotDist[i] or baseEdgeDist) - baseEdgeDist
+			local layer = if depth <= LAYER1_MAX_DEPTH then 1 elseif depth <= LAYER2_MAX_DEPTH then 2 else 3
+			local twoLayer = if layer <= 2 then 1 else 0
+			local bandRank, bandCenter = getBandRankAndCenter(progress, front)
+
+			local coverage, bandCov = 0, 0
 			for _, sample in ipairs(samples) do
 				local dx, dz = pos.X - sample.pos.X, pos.Z - sample.pos.Z
-				local d2 = dx*dx + dz*dz
-				if d2 < nearest then nearest, progress = d2, sample.progress end
-				if d2 <= range2 then
+				if dx*dx + dz*dz <= range2 then
 					coverage += 1
-					if sample.progress >= low and sample.progress <= high then band += 1 end
+					if sample.progress >= bandLow and sample.progress <= bandHigh then bandCov += 1 end
 				end
 			end
 			local buffs = 0
@@ -2560,11 +2619,41 @@ local function loadGameAutoFarm()
 				if (ally - pos).Magnitude <= stats.range then buffs += 1 end
 			end
 			if (m.isSupport and buffs == 0) or (not m.isSupport and coverage == 0) then continue end
-			-- Prefer a legal site beside the selected band. If it fills, favor
-			-- sites that still cover the band, then other reachable bends.
-			local tier = if progress >= low and progress <= high then 2 elseif band > 0 then 1 else 0
-			local score = (buffs * 3 + tier) * (#samples * 4 + 1) + coverage + 2 * band - math.abs(progress - center)
-			if score > bestScore then best, bestScore = pos, score end
+			local centerDist = math.abs(progress - bandCenter)
+
+			local better = false
+			if best == nil then
+				better = true
+			elseif m.isSupport then
+				-- Supports: maximize buffed DPS allies first, then stay within 2 layers, nearest active band, shallowest layer.
+				if buffs ~= bestBuffs then better = buffs > bestBuffs
+				elseif twoLayer ~= bestTwoLayer then better = twoLayer > bestTwoLayer
+				elseif bandRank ~= bestBandRank then better = bandRank < bestBandRank
+				elseif layer ~= bestLayer then better = layer < bestLayer
+				elseif coverage ~= bestCoverage then better = coverage > bestCoverage
+				else better = centerDist < bestCenterDist
+				end
+			else
+				-- DPS: NEVER pick Layer 3+ while ANY Layer 1/2 spot exists across 10%-90% (or edge bands).
+				-- Fill each 10% band's Layer 1 then Layer 2, then advance 10% by 10% (AIFront: 10->90%, AIBack: 90->10%).
+				if twoLayer ~= bestTwoLayer then better = twoLayer > bestTwoLayer
+				elseif bandRank ~= bestBandRank then better = bandRank < bestBandRank
+				elseif layer ~= bestLayer then better = layer < bestLayer
+				elseif coverage ~= bestCoverage then better = coverage > bestCoverage
+				elseif bandCov ~= bestBandCov then better = bandCov > bestBandCov
+				else better = centerDist < bestCenterDist
+				end
+			end
+			if better then
+				best = pos
+				bestTwoLayer = twoLayer
+				bestBuffs = buffs
+				bestBandRank = bandRank
+				bestLayer = layer
+				bestCoverage = coverage
+				bestBandCov = bandCov
+				bestCenterDist = centerDist
+			end
 		end
 		if not best then return nil, nil end
 		return CFrame.new(best + Vector3.new(0, TowerHeight.RootAboveFloor(m.name), 0)), best
