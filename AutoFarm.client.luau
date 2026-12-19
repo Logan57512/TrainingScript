@@ -89,6 +89,141 @@ local function normalizeFarmMode(settings: any)
 	end
 end
 
+local function getSetFpsFn(): ((number) -> ())?
+	local env: any = getfenv()
+	if type(env.setfps) == "function" then return env.setfps end
+	if type(env.setfpscap) == "function" then return env.setfpscap end
+	if type((_G :: any).setfps) == "function" then return (_G :: any).setfps end
+	if type((_G :: any).setfpscap) == "function" then return (_G :: any).setfpscap end
+	return nil
+end
+
+local function applyFpsCap(fps: number): boolean
+	local target = math.clamp(math.floor((tonumber(fps) or 0) + 0.5), 0, 60)
+	local fn = getSetFpsFn()
+	if not fn then return false end
+	local ok = pcall(fn, target)
+	return ok
+end
+
+local function makeFpsCapCard(parent: Instance, config: any, theme: any, cornerFn: (Instance, number) -> (), labelFn: (Instance, string, number, Color3?, boolean?) -> TextLabel, markDirtyFn: () -> ())
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 96)
+	card.BackgroundColor3 = theme.Card
+	card.Parent = parent
+	cornerFn(card, 6)
+
+	local available = getSetFpsFn() ~= nil
+	local title = labelFn(card, "FPS Cap: Off", 12, theme.Text, true)
+	title.Size = UDim2.new(0.62, -10, 0, 22)
+	title.Position = UDim2.fromOffset(10, 4)
+
+	local hint = labelFn(card, if available then "0 = Off  •  0–60" else "setfps N/A here", 10, if available then theme.Muted else theme.Red, false)
+	hint.Size = UDim2.new(0.38, -8, 0, 22)
+	hint.Position = UDim2.new(0.62, 0, 0, 4)
+	hint.TextXAlignment = Enum.TextXAlignment.Right
+
+	local stepRow = Instance.new("Frame")
+	stepRow.Size = UDim2.new(1, -16, 0, 30)
+	stepRow.Position = UDim2.fromOffset(8, 28)
+	stepRow.BackgroundTransparency = 1
+	stepRow.Parent = card
+
+	local presetRow = Instance.new("Frame")
+	presetRow.Size = UDim2.new(1, -16, 0, 26)
+	presetRow.Position = UDim2.fromOffset(8, 63)
+	presetRow.BackgroundTransparency = 1
+	presetRow.Parent = card
+
+	local inputBox = Instance.new("TextBox")
+	inputBox.Size = UDim2.new(0.24, -4, 1, 0)
+	inputBox.Position = UDim2.new(0.38, 2, 0, 0)
+	inputBox.BackgroundColor3 = theme.Panel
+	inputBox.Font = Enum.Font.GothamBold
+	inputBox.TextSize = 13
+	inputBox.TextColor3 = theme.Accent
+	inputBox.ClearTextOnFocus = false
+	inputBox.PlaceholderText = "0-60"
+	inputBox.Parent = stepRow
+	cornerFn(inputBox, 6)
+
+	local presets = { 0, 10, 20, 30 }
+	local presetBtns: { [number]: TextButton } = {}
+
+	local function refresh()
+		local cur = math.clamp(math.floor((tonumber(config.FPSCap) or 0) + 0.5), 0, 60)
+		config.FPSCap = cur
+		title.Text = if cur == 0 then "FPS Cap: Off" else ("FPS Cap: " .. tostring(cur))
+		inputBox.Text = tostring(cur)
+		for _, v in ipairs(presets) do
+			local b = presetBtns[v]
+			if b then
+				local active = (cur == v)
+				b.BackgroundColor3 = if active then theme.Accent else theme.Panel
+				b.TextColor3 = if active then Color3.fromRGB(20, 20, 26) else theme.Text
+			end
+		end
+	end
+
+	local function setCap(val: number)
+		local target = math.clamp(math.floor((tonumber(val) or 0) + 0.5), 0, 60)
+		config.FPSCap = target
+		applyFpsCap(target)
+		refresh()
+		markDirtyFn()
+	end
+
+	local function makeStepBtn(text: string, xScale: number, wScale: number, delta: number)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(wScale, -4, 1, 0)
+		b.Position = UDim2.new(xScale, 2, 0, 0)
+		b.BackgroundColor3 = theme.Panel
+		b.Font = Enum.Font.GothamBold
+		b.Text = text
+		b.TextSize = 12
+		b.TextColor3 = theme.Text
+		b.Parent = stepRow
+		cornerFn(b, 6)
+		b.MouseButton1Click:Connect(function()
+			setCap((tonumber(config.FPSCap) or 0) + delta)
+		end)
+	end
+
+	makeStepBtn("-5", 0.00, 0.19, -5)
+	makeStepBtn("-1", 0.19, 0.19, -1)
+	makeStepBtn("+1", 0.62, 0.19, 1)
+	makeStepBtn("+5", 0.81, 0.19, 5)
+
+	inputBox.FocusLost:Connect(function()
+		local n = tonumber(inputBox.Text)
+		if n then
+			setCap(n)
+		else
+			refresh()
+		end
+	end)
+
+	for i, v in ipairs(presets) do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(0.25, -4, 1, 0)
+		b.Position = UDim2.new((i - 1) * 0.25, 2, 0, 0)
+		b.BackgroundColor3 = theme.Panel
+		b.Font = Enum.Font.GothamBold
+		b.Text = if v == 0 then "Off" else tostring(v)
+		b.TextSize = 11
+		b.TextColor3 = theme.Text
+		b.Parent = presetRow
+		cornerFn(b, 6)
+		b.MouseButton1Click:Connect(function()
+			setCap(v)
+		end)
+		presetBtns[v] = b
+	end
+
+	refresh()
+	return card
+end
+
 local function openStore(defaults: any, misc: Instance)
 	local http = game:GetService("HttpService")
 	local userId = tostring(game:GetService("Players").LocalPlayer.UserId)
@@ -484,6 +619,7 @@ local function loadLobbyAutoFarm()
 		Enabled = false, -- Lobby auto-prep loop (toggle ON or click "Prep & Queue")
 		AutoSave = true,
 		AntiAFK = true,
+		FPSCap = 0, -- 0 = off (uncapped), range 0-60
 		Strategy = "BEST_COINS", -- "BEST_COINS" | "ADVANCE" | "ENDLESS" | "SELECTED"
 		SelectedStageKey = "1_1",
 		SelectedDiff = 1,
@@ -1454,6 +1590,7 @@ local function loadLobbyAutoFarm()
 		local pSet = pages.Settings
 		makeToggleRow(pSet, "Auto-Save Settings & Recordings", function() return CONFIG.AutoSave end, function(v) CONFIG.AutoSave = v; if not v then saveNow(true) end end)
 		makeToggleRow(pSet, "Anti-AFK Protection", function() return CONFIG.AntiAFK end, function(v) CONFIG.AntiAFK = v end)
+		makeFpsCapCard(pSet, CONFIG, THEME, corner, makeLabel, markDirty)
 		local saveButton = makeButton(pSet, "Save settings now", THEME.Accent2, 26)
 		saveButton.Activated:Connect(function() saveNow(true) end)
 		local saveLbl = makeLabel(pSet, saveStatus(), 11, THEME.Green, false)
@@ -1528,6 +1665,7 @@ local function loadLobbyAutoFarm()
 		local resetBtn = makeButton(pSet, "Reset Settings To Defaults", Color3.fromRGB(110, 44, 52), 26)
 		resetBtn.MouseButton1Click:Connect(function()
 			for k, v in pairs(DEFAULT_SETTINGS) do CONFIG[k] = deepCopy(v) end
+			applyFpsCap(CONFIG.FPSCap)
 			saveNow(); buildUI()
 		end)
 
@@ -1548,6 +1686,7 @@ local function loadLobbyAutoFarm()
 	--------------------------------------------------------------------------------
 	buildUI()
 	recomputeBestModes()
+	if (tonumber(CONFIG.FPSCap) or 0) > 0 then applyFpsCap(CONFIG.FPSCap) end
 
 	task.spawn(function()
 		local hasProfile = false
@@ -1668,6 +1807,7 @@ local function loadGameAutoFarm()
 		Enabled = true,
 		AutoSave = true,
 		AntiAFK = true,
+		FPSCap = 0, -- 0 = off (uncapped), range 0-60
 		FarmMode = "AIBack",
 		Strategy = "BEST_COINS", -- "BEST_COINS" | "ADVANCE" | "ENDLESS" | "SELECTED"
 		SelectedStageKey = "1_1",
@@ -3866,6 +4006,7 @@ local function loadGameAutoFarm()
 		local pSet = pages.Settings
 		makeToggleRow(pSet, "Auto-Save Settings & Recordings", function() return CONFIG.AutoSave end, function(v) CONFIG.AutoSave = v; if not v then saveNow(true) end end)
 		makeToggleRow(pSet, "Anti-AFK Protection", function() return CONFIG.AntiAFK end, function(v) CONFIG.AntiAFK = v end)
+		makeFpsCapCard(pSet, CONFIG, THEME, corner, makeLabel, markDirty)
 		local saveButton = makeButton(pSet, "Save settings now", THEME.Accent2, 26)
 		saveButton.Activated:Connect(function() saveNow(true) end)
 		local saveLbl = makeLabel(pSet, saveStatus(), 11, THEME.Green, false)
@@ -3915,6 +4056,7 @@ local function loadGameAutoFarm()
 		local resetBtn = makeButton(pSet, "Reset Settings To Defaults", Color3.fromRGB(110, 44, 52), 26)
 		resetBtn.MouseButton1Click:Connect(function()
 			for k, v in pairs(DEFAULT_SETTINGS) do CONFIG[k] = deepCopy(v) end
+			applyFpsCap(CONFIG.FPSCap)
 			prepareReplayForMatch()
 			saveNow()
 			buildUI()
@@ -3939,6 +4081,7 @@ local function loadGameAutoFarm()
 	buildUI()
 	recomputeRecommendations()
 	if CONFIG.LowGFX then applyLowGFX(true) end
+	if (tonumber(CONFIG.FPSCap) or 0) > 0 then applyFpsCap(CONFIG.FPSCap) end
 	if WaveVal.Value >= 1 and not runtime.matchStartGT then
 		runtime.matchStartGT = GameSpeed.Now()
 		runtime.matchActive = true
