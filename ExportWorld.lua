@@ -91,9 +91,45 @@ end
 local function chooseQuality()
     local player=game:GetService('Players').LocalPlayer
     assert(player,'Export selection requires a LocalPlayer.')
-    local parent=player:WaitForChild('PlayerGui')
-    assert(not parent:FindFirstChild('_WorldExportQuality'),'An export option chooser is already open.')
-    local gui=Instance.new('ScreenGui');gui.Name='_WorldExportQuality';gui.ResetOnSpawn=false;gui.DisplayOrder=1000
+    local playerGui=player:WaitForChild('PlayerGui')
+    local roots={}
+    local function addRoot(root)
+        if typeof(root)~='Instance' then return end
+        for _,known in ipairs(roots) do if known==root then return end end
+        roots[#roots+1]=root
+    end
+    -- Utility UI belongs outside the game's PlayerGui when the host permits it.
+    if type(gethui)=='function' then
+        local ok,root=pcall(gethui)
+        if ok then addRoot(root) end
+    end
+    local ok,coreGui=pcall(function() return game:GetService('CoreGui') end)
+    if ok then addRoot(coreGui) end
+    addRoot(playerGui)
+    local function show(gui)
+        for _,root in ipairs(roots) do
+            local mounted=pcall(function() gui.Parent=root end)
+            if mounted then
+                gui.Enabled=true
+                gui.DisplayOrder=2147483647
+                gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling
+                for _,child in ipairs(gui:GetChildren()) do
+                    if child:IsA('GuiObject') then child.Visible=true end
+                end
+                return true
+            end
+        end
+        return false
+    end
+    for _,root in ipairs(roots) do
+        local readable,existing=pcall(function() return root:FindFirstChild('_WorldExportQuality') end)
+        if readable and existing and existing:IsA('ScreenGui') then
+            assert(show(existing),'Unable to restore the export option chooser.')
+            warn('[World export] Restored the existing chooser. Close the console and select an option or Cancel.')
+            return nil
+        end
+    end
+    local gui=Instance.new('ScreenGui');gui.Name='_WorldExportQuality';gui.ResetOnSpawn=false;gui.DisplayOrder=2147483647
     local panel=Instance.new('Frame');panel.AnchorPoint=Vector2.new(.5,.5);panel.Position=UDim2.fromScale(.5,.5)
     panel.Size=UDim2.fromScale(.82,.68);panel.BackgroundColor3=Color3.fromRGB(24,27,35);panel.Parent=gui
     local constraint=Instance.new('UISizeConstraint');constraint.MaxSize=Vector2.new(620,460);constraint.MinSize=Vector2.new(280,340);constraint.Parent=panel
@@ -120,9 +156,16 @@ local function chooseQuality()
     local cancel=Instance.new('TextButton');cancel.BackgroundTransparency=1;cancel.Text='Cancel';cancel.TextSize=16
     cancel.TextColor3=Color3.fromRGB(185,190,203);cancel.Position=UDim2.fromScale(.3,.81);cancel.Size=UDim2.fromScale(.4,.15);cancel.Parent=panel
     cancel.Activated:Connect(function() if not finished then finished=true;event:Fire() end end)
-    gui.Parent=parent
+    local destroying=gui.Destroying:Connect(function()
+        if not finished then finished=true;event:Fire() end
+    end)
+    if not show(gui) then
+        destroying:Disconnect();gui:Destroy();event:Destroy()
+        error('Unable to display the export option chooser in any available UI container.')
+    end
+    print('[World export] Choose Option 1, 2 or 3. Close the developer console if it covers the chooser.')
     if not finished then event.Event:Wait() end
-    gui:Destroy();event:Destroy()
+    destroying:Disconnect();gui:Destroy();event:Destroy()
     return selected
 end
 
